@@ -1,0 +1,85 @@
+{
+	"name": "dsh-session-tidy",
+	"version": "0.7.7",
+	"description": "一个插件做两件事：① 一键把各会话写出的临时/输出文件整理进「会话名-8位会话ID」文件夹（真实移动 + 会话日志改写）；② 并入 workspace mover：跨工作区拖拽/批量迁移会话、工作区搬家向导、孤儿会话救援。",
+	"type": "module",
+	"main": "lib/index.js",
+	"exports": {
+		".": "./lib/index.js",
+		"./client": "./client/client.js",
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"lib",
+		"client",
+		"cordis.patch.yml",
+		"README.md",
+		"vendor",
+		"install.sh",
+		"docs"
+	],
+	"keywords": [
+		"deepseek-harness",
+		"dsh",
+		"dsh-plugin",
+		"session",
+		"workspace",
+		"tidy"
+	],
+	"engines": {
+		"node": ">=22.15"
+	},
+	"peerDependencies": {
+		"@deepseek-ai/cordis": "*",
+		"@deepseek-ai/dsh-session": "*",
+		"@deepseek-ai/dsh-tools": "*",
+		"@deepseek-ai/dsh-workspace": "*",
+		"@deepseek-ai/dsh-client-connection": "*",
+		"@deepseek-ai/dsh-client-locale": "*",
+		"@deepseek-ai/dsh-client-ui-slots": "*"
+	},
+	"peerDependenciesMeta": {
+		"@deepseek-ai/cordis": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-session": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-tools": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-workspace": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-client-connection": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-client-locale": {
+			"optional": true
+		},
+		"@deepseek-ai/dsh-client-ui-slots": {
+			"optional": true
+		}
+	},
+	"license": "MIT",
+	"dsh": {
+		"bundle": {
+			"patch": "./cordis.patch.yml"
+		},
+		"client": {
+			"inject": [
+				"@deepseek-ai/dsh-client-connection",
+				"@deepseek-ai/dsh-client-ui-slots"
+			],
+			"platform": "web"
+		}
+	},
+	"scripts": {
+		"test": "node scripts/self-test.mjs",
+		"check": "node --check lib/index.js && node --check client/client.js"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/8ryan/dsh-session-tidy.git"
+	}
+}

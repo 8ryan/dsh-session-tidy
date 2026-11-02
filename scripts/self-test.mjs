@@ -1,0 +1,484 @@
+// 离线自测：不依赖 DSH 运行时，用假的 ctx + 临时工作区验证整理逻辑。
+// 运行：node scripts/self-test.mjs
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import zlib from 'node:zlib';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+// 临时工作区必须放在插件包外：插件自身目录永不参与整理（SELF_ROOT）
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tidy-test-'));
+process.env.DSH_HOME = path.join(TMP, 'home');
+const { _internals, shortId, sanitizeName, folderNameFor } = await import('../lib/index.js');
+
+let failures = 0;
+function check(label, condition, extra) {
+	if (condition) {
+		console.log(`  ✓ ${label}`);
+		return;
+	}
+	failures += 1;
+	console.log(`  ✗ ${label}${extra === undefined ? '' : ` → ${JSON.stringify(extra)}`}`);
+}
+
+async function write(file, text) {
+	await fsp.mkdir(path.dirname(file), { recursive: true });
+	await fsp.writeFile(file, text, 'utf8');
+}
+
+function toolCall(seq, name, args) {
+	return { type: 'tool/call', seq, data: { turn: 1, step: seq, callId: `call_${seq}`, name, arguments: JSON.stringify(args) } };
+}
+
+// 造一份「一帧一条事件」的多帧 zstd 会话日志（和 DSH 真实日志同构）
+async function writeSessionLog(sessionId, events) {
+	const dir = path.join(process.env.DSH_HOME, 'sessions', '--proj-test--', sessionId);
+	await fsp.mkdir(dir, { recursive: true });
+	const frames = events.map((event) => zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(event)}\n`, 'utf8')));
+	await fsp.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.concat(frames));
+}
+
+function sessionLogText(sessionId) {
+	const dir = path.join(process.env.DSH_HOME, 'sessions');
+	if (!fs.existsSync(dir)) return '';
+	for (const project of fs.readdirSync(dir)) {
+		const file = path.join(dir, project, sessionId, 'session.v4.jsonl.zstd');
+		if (!fs.existsSync(file)) continue;
+		const buffer = fs.readFileSync(file);
+		const parts = [];
+		let start = -1;
+		for (let index = 0; index + 3 < buffer.length; index += 1) {
+			if (buffer[index] === 0x28 && buffer[index + 1] === 0xb5 && buffer[index + 2] === 0x2f && buffer[index + 3] === 0xfd) {
+				if (start >= 0) parts.push(buffer.subarray(start, index));
+				start = index;
+			}
+		}
+		if (start >= 0) parts.push(buffer.subarray(start));
+		return parts.map((frame) => {
+			try { return zlib.zstdDecompressSync(frame).toString('utf8'); } catch { return ''; }
+		}).join('');
+	}
+	return '';
+}
+
+function countSymlinks(dir, found = []) {
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const abs = path.join(dir, entry.name);
+		if (entry.isSymbolicLink()) { found.push(abs); continue; }
+		if (entry.isDirectory()) countSymlinks(abs, found);
+	}
+	return found;
+}
+
+function makeCtx(workspaceOrList, sessions) {
+	const workspaces = Array.isArray(workspaceOrList) ? workspaceOrList : [workspaceOrList];
+	const primary = workspaces[0];
+	const events = new Map();
+	for (const [id, def] of Object.entries(sessions)) events.set(id, def.events);
+	const sessionWorkspace = (id) => workspaces.find((w) => w.id === (sessions[id].workspaceId ?? primary.id)) ?? primary;
+	const snapshots = Object.entries(sessions).map(([id, def], index) => ({
+		header: { id, cwd: def.cwd ?? sessionWorkspace(id).path, createdAt: def.createdAt ?? (1000 + index) },
+		revision: def.revision ?? 1,
+		sizeBytes: 1
+	}));
+	return {
+		_fake: true,
+		get(key) {
+			if (key === 'workspaceRegistry') {
+				return {
+					list: () => workspaces.map((workspace) => ({
+						id: workspace.id,
+						path: workspace.path,
+						title: workspace.title,
+						sessionIds: workspace.sessionIds ?? Object.keys(sessions).filter((id) => sessionWorkspace(id).id === workspace.id)
+					}))
+				};
+			}
+			if (key === 'sessionPersistence') {
+				return {
+					list: async () => snapshots,
+					open: async (id) => ({
+						header: { id, cwd: sessions[id]?.cwd ?? sessionWorkspace(id).path },
+						read: async () => ({ eventState: {}, events: events.get(id) ?? [] }),
+						close: async () => {}
+					})
+				};
+			}
+			if (key === 'agents') {
+				return { get: (id) => ({ status: sessions[id]?.running ? 'running' : 'idle' }) };
+			}
+			return undefined;
+		},
+		on() { return () => {}; },
+		effect(fn) { fn(); },
+		inject(deps, cb) { cb(this); },
+		logger: { info() {}, warn() {} }
+	};
+}
+
+async function main() {
+	await fsp.rm(TMP, { recursive: true, force: true });
+	const workspace = { id: 'ws-1', path: path.join(TMP, 'workspace'), title: '演示工作区' };
+	await fsp.mkdir(workspace.path, { recursive: true });
+
+	console.log('命名');
+	check('8 位短 ID', shortId('session-abcd1234-ffff') === 'abcd1234', shortId('session-abcd1234-ffff'));
+	check('非法字符被替换', sanitizeName('a/b:c*d') === 'a_b_c_d', sanitizeName('a/b:c*d'));
+	check('文件夹名', folderNameFor('报告 整理', 'session-1234abcd-x') === '报告 整理-1234abcd');
+
+	console.log('准备场景');
+	const outA = path.join(workspace.path, 'docs', 'report.md');
+	const outB = path.join(workspace.path, 'data.csv');
+	const outside = path.join(TMP, '外部', 'other.txt');
+	const untouched = path.join(workspace.path, 'notes-unrelated.txt');
+	await write(outA, 'A');
+	await write(outB, 'B');
+	await write(outside, 'X');
+	await write(untouched, 'N');
+	await write(path.join(workspace.path, 'node_modules', 'pkg.js'), 'nm');
+
+	const sessions = {
+		'session-aaaa1111-0000-0000-0000-000000000001': {
+			title: '生成报告',
+			events: [
+				{ type: 'session/title', seq: 1, data: { title: '生成报告' } },
+				toolCall(2, 'write', { file_path: 'docs/report.md' }),
+				toolCall(3, 'write', { file_path: 'data.csv' }),
+				toolCall(4, 'write', { file_path: outside }),
+				toolCall(5, 'write', { file_path: 'node_modules/pkg.js' }),
+				toolCall(6, 'read', { file_path: 'notes-unrelated.txt' })
+			]
+		},
+		'session-bbbb2222-0000-0000-0000-000000000002': {
+			title: '仍在运行',
+			running: true,
+			events: [toolCall(1, 'write', { file_path: 'busy.txt' })]
+		}
+	};
+	await write(path.join(workspace.path, 'busy.txt'), 'busy');
+	await writeSessionLog('session-aaaa1111-0000-0000-0000-000000000001', [
+		{ type: 'session/title', seq: 1, data: { title: '生成报告' } },
+		toolCall(2, 'write', { file_path: outA }),
+		toolCall(3, 'write', { file_path: outB })
+	]);
+	const ctx = makeCtx(workspace, sessions);
+
+	console.log('预览');
+	const preview = await _internals.runTidy(ctx, { preview: true });
+	const previewRows = preview.value.workspaces[0].rows;
+	const a = previewRows.find((row) => row.sessionId.includes('aaaa1111'));
+	const b = previewRows.find((row) => row.sessionId.includes('bbbb2222'));
+	check('会话全部枚举', previewRows.length === 2, previewRows.length);
+	check('只归属本会话写出的工作区文件', a.files.length === 2 && a.files.includes('docs/report.md') && a.files.includes('data.csv'), a.files);
+	check('工作区外文件被排除', !a.files.some((f) => f.includes('other.txt')), a.files);
+	check('node_modules 被排除', !a.files.some((f) => f.includes('node_modules')), a.files);
+	check('无关文件不动', !a.files.includes('notes-unrelated.txt'), a.files);
+	check('进行中会话被跳过', b.running === true && b.status === 'skipped', b);
+	const folderA = '生成报告-aaaa1111';
+	check('预览使用会话名+8位ID', a.folder === folderA, a.folder);
+	check('预览不落盘', !fs.existsSync(path.join(workspace.path, folderA)) && fs.existsSync(outA));
+
+	console.log('执行整理');
+	const applied = await _internals.runTidy(ctx, { preview: false });
+	const rowA = applied.value.workspaces[0].rows.find((row) => row.sessionId.includes('aaaa1111'));
+	check('移动 2 个文件', rowA.moved === 2, rowA.moved);
+	check('归档夹已建', fs.existsSync(path.join(workspace.path, folderA, 'docs', 'report.md')), rowA.folder);
+	check('归档文件内容正确', fs.readFileSync(path.join(workspace.path, folderA, 'docs', 'report.md'), 'utf8') === 'A');
+	check('原路径不再有文件（真实移动，不留链接）', !fs.existsSync(outA) && !fs.existsSync(outB));
+	check('工作区里没有任何符号链接', countSymlinks(workspace.path).length === 0, countSymlinks(workspace.path));
+	check('归档文件可读', fs.readFileSync(path.join(workspace.path, folderA, 'docs', 'report.md'), 'utf8') === 'A');
+	const archivedA = path.join(workspace.path, folderA, 'docs', 'report.md');
+	const logAfter = sessionLogText('session-aaaa1111-0000-0000-0000-000000000001');
+	check('会话日志里的旧路径被改写到归档位置', logAfter.includes(archivedA) && !logAfter.includes(outA), logAfter.slice(0, 200));
+	const backups = fs.existsSync(path.join(process.env.DSH_HOME, '.tidy-backup')) ? fs.readdirSync(path.join(process.env.DSH_HOME, '.tidy-backup')) : [];
+	check('改写前备份了会话日志', backups.length > 0, backups);
+	check('报告路径更新数量', (applied.value.totals.rewritten || 0) >= 1, applied.value.totals);
+	check('工作区外文件没动', fs.readFileSync(outside, 'utf8') === 'X');
+	check('无关文件没动', fs.readFileSync(untouched, 'utf8') === 'N');
+	check('进行中会话文件没动', fs.readFileSync(path.join(workspace.path, 'busy.txt'), 'utf8') === 'busy');
+
+	console.log('进行中的会话只改名、不动文件');
+	const cacheDirB = path.join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions');
+	await fsp.mkdir(cacheDirB, { recursive: true });
+	await write(path.join(cacheDirB, 'session-bbbb2222-0000-0000-0000-000000000002.json'), JSON.stringify({
+		version: 7, record: { rows: { title: { ver: 1, seq: 9, val: '改过名的运行中会话' } } }
+	}));
+	await write(path.join(workspace.path, '仍在运行-bbbb2222', 'busy.txt'), 'busy');
+	const runNamedCtx = await _internals.runTidy(ctx, { preview: false });
+	const rowB2 = runNamedCtx.value.workspaces[0].rows.find((row) => row.sessionId.includes('bbbb2222'));
+	check('运行中会话的归档夹跟随改名', fs.existsSync(path.join(workspace.path, '改过名的运行中会话-bbbb2222', 'busy.txt')), fs.readdirSync(workspace.path));
+	check('运行中会话状态仍是跳过', rowB2.status === 'skipped' && rowB2.running === true, rowB2);
+	check('运行中会话的文件没被移动', fs.readFileSync(path.join(workspace.path, 'busy.txt'), 'utf8') === 'busy');
+
+	console.log('重复执行幂等');
+	const again = await _internals.runTidy(ctx, { preview: false });
+	const rowAgain = again.value.workspaces[0].rows.find((row) => row.sessionId.includes('aaaa1111'));
+	check('第二次不再移动', rowAgain.moved === 0, rowAgain.moved);
+	check('第二次不再产生文件或链接', !fs.existsSync(outA) && countSymlinks(workspace.path).length === 0);
+
+	console.log('归档后原位置又出现真实文件，会再归档一次');
+	await write(outA, 'A2');
+	const reArchive = await _internals.runTidy(ctx, { preview: false });
+	const rowRe = reArchive.value.workspaces[0].rows.find((row) => row.sessionId.includes('aaaa1111'));
+	check('重建的文件被再次归档', !fs.existsSync(outA), fs.existsSync(outA));
+	check('归档夹里多了一份', fs.readdirSync(path.join(workspace.path, folderA, 'docs')).some((n) => n.startsWith('report')), fs.readdirSync(path.join(workspace.path, folderA, 'docs')));
+	check('二次归档记了移动数', rowRe.moved >= 1, rowRe.moved);
+	check('变空的目录被收掉', !fs.existsSync(path.join(workspace.path, 'docs')), fs.readdirSync(workspace.path));
+
+	console.log('扫描后文件被外部脚本放回原位置，仍会再次归档');
+	const restoredWs = path.join(TMP, 'restored-ws');
+	const restoredSid = 'session-rest1234-ffff';
+	const restoredRel = path.join('proj', 'a.txt');
+	const restoredAbs = path.join(restoredWs, restoredRel);
+	await write(restoredAbs, 'v1');
+	const restoredEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '复原工区' } },
+		toolCall(1, 'write', { file_path: restoredAbs, content: 'v1' })
+	];
+	await writeSessionLog(restoredSid, restoredEvents);
+	const restoredCtx = makeCtx({ id: 'ws-restored', title: '复原工区', path: restoredWs }, {
+		[restoredSid]: { events: restoredEvents, cwd: restoredWs, revision: 'r1', createdAt: Date.now() - 60000 }
+	});
+	await _internals.runTidy(restoredCtx, { preview: false });
+	// 再造一次扫描（日志有新事件 → revision 变化），此时原位置没有文件，files 会被清空
+	restoredEvents.push(toolCall(2, 'read', { file_path: path.join(restoredWs, 'proj') }));
+	await writeSessionLog(restoredSid, restoredEvents);
+	restoredCtx._fake && (restoredCtx._fake = true);
+	await _internals.runTidy(restoredCtx, { preview: false });
+	await write(restoredAbs, 'v2');
+	const restoredAgain = await _internals.runTidy(restoredCtx, { preview: false });
+	const restoredRow = restoredAgain.value.workspaces[0].rows.find((row) => row.sessionId === restoredSid);
+	check('放回的文件被再次归档', !fs.existsSync(restoredAbs));
+	check('登记了复原数量', restoredRow.moved >= 1 || restoredRow.restored >= 1, restoredRow);
+
+	console.log('重复归档夹（分隔符不同）会被合并成一个');
+	const dupWs = path.join(TMP, 'dup-ws');
+	const dupSid = 'session-dup00001-0000';
+	const dupOldRel = path.join('重复__dup00001', 'old.txt');
+	await write(path.join(dupWs, dupOldRel), 'old');
+	const dupEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '重复' } },
+		toolCall(1, 'read', { file_path: path.join(dupWs, '重复') })
+	];
+	await writeSessionLog(dupSid, dupEvents);
+	const dupCtx = makeCtx({ id: 'ws-dup', title: '重复工作区', path: dupWs }, {
+		[dupSid]: { events: dupEvents, cwd: dupWs, revision: 'r1', createdAt: Date.now() - 60000 }
+	});
+	const dupRun = await _internals.runTidy(dupCtx, { preview: false });
+	const dupRow = dupRun.value.workspaces[0].rows.find((row) => row.sessionId === dupSid);
+	check('旧分隔符的归档夹被认出来并改名', fs.existsSync(path.join(dupWs, '重复-dup00001')) && !fs.existsSync(path.join(dupWs, '重复__dup00001')), fs.readdirSync(dupWs));
+	check('里面的文件跟着走', fs.existsSync(path.join(dupWs, '重复-dup00001', 'old.txt')));
+	check('记了改名', dupRow.renamed === true, dupRow);
+
+	const dup2Sid = 'session-dup00002-0000';
+	await write(path.join(dupWs, '重复2-dup00002', 'b.txt'), 'b');
+	await write(path.join(dupWs, '重复2__dup00002', 'c.txt'), 'c');
+	const dup2Events = [
+		{ type: 'session/title', seq: 0, data: { title: '重复2' } },
+		toolCall(1, 'read', { file_path: path.join(dupWs, '重复2') })
+	];
+	await writeSessionLog(dup2Sid, dup2Events);
+	const dup2Ctx = makeCtx({ id: 'ws-dup', title: '重复工作区', path: dupWs }, {
+		[dup2Sid]: { events: dup2Events, cwd: dupWs, revision: 'r1', createdAt: Date.now() - 60000 }
+	});
+	const dup2Run = await _internals.runTidy(dup2Ctx, { preview: false });
+	const dup2Row = dup2Run.value.workspaces[0].rows.find((row) => row.sessionId === dup2Sid);
+	check('重复归档夹被合并成一个', fs.existsSync(path.join(dupWs, '重复2-dup00002')) && !fs.existsSync(path.join(dupWs, '重复2__dup00002')), fs.readdirSync(dupWs));
+	check('两边的文件都在', fs.existsSync(path.join(dupWs, '重复2-dup00002', 'b.txt')) && fs.existsSync(path.join(dupWs, '重复2-dup00002', 'c.txt')));
+	check('记了合并数量', dup2Row.merged >= 1, dup2Row.merged);
+
+	console.log('旧版本留下的符号链接会被自动清除');
+	const sid = 'session-aaaa1111-0000-0000-0000-000000000001';
+	const legacyRel = path.join('legacy', 'old.txt');
+	const legacyLink = path.join(workspace.path, legacyRel);
+	await write(path.join(workspace.path, folderA, legacyRel), 'L');
+	await fsp.mkdir(path.dirname(legacyLink), { recursive: true });
+	await fsp.symlink(path.join('..', folderA, legacyRel), legacyLink);
+	await writeSessionLog(sid, [toolCall(2, 'write', { file_path: legacyLink })]);
+	await _internals.runTidy(ctx, { preview: false });
+	check('符号链接被清除', !fs.existsSync(legacyLink) || !fs.lstatSync(legacyLink).isSymbolicLink(), fs.existsSync(legacyLink));
+	check('转换后工作区仍没有任何链接', countSymlinks(workspace.path).length === 0, countSymlinks(workspace.path));
+	check('日志已改写到归档文件', sessionLogText(sid).includes(path.join(folderA, legacyRel)), sessionLogText(sid).slice(-160));
+
+	console.log('会话改名（事件路径）');
+	await fsp.rm(path.join(TMP, 'home'), { recursive: true, force: true }); // 保留清单也没关系，这里顺便验证清单重建
+	await writeSessionLog('session-aaaa1111-0000-0000-0000-000000000001', [
+		toolCall(2, 'write', { file_path: path.join(workspace.path, '生成报告-aaaa1111', 'docs', 'report.md') })
+	]);
+	const renamed = await _internals.renameSessionArchive(ctx, 'session-aaaa1111-0000-0000-0000-000000000001', '季度复盘: 2026/Q1');
+	check('改名返回 true', renamed === true, renamed);
+	const folderB = path.join(workspace.path, '季度复盘_ 2026_Q1-aaaa1111');
+	check('文件夹跟随改名', fs.existsSync(folderB), fs.readdirSync(workspace.path));
+	check('旧文件夹消失', !fs.existsSync(path.join(workspace.path, folderA)));
+	const logRenamed = sessionLogText('session-aaaa1111-0000-0000-0000-000000000001');
+	check('改名后会话日志指向新归档夹', logRenamed.includes(path.join(folderB, 'docs', 'report.md')), logRenamed.slice(-200));
+	check('改名后仍没有符号链接', countSymlinks(workspace.path).length === 0, countSymlinks(workspace.path));
+
+	console.log('会话改名（只改了宿主里的标题，日志没新增事件）');
+	const cacheDir = path.join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions');
+	await fsp.mkdir(cacheDir, { recursive: true });
+	await write(path.join(cacheDir, 'session-aaaa1111-0000-0000-0000-000000000001.json'), JSON.stringify({
+		version: 7,
+		record: { rows: { title: { ver: 1, seq: 999, val: '改名后的会话' } } }
+	}));
+	const ctxNoTitle = makeCtx(workspace, {
+		'session-aaaa1111-0000-0000-0000-000000000001': {
+			events: [toolCall(2, 'write', { file_path: path.join(folderB, 'docs', 'report.md') })]
+		},
+		'session-bbbb2222-0000-0000-0000-000000000002': sessions['session-bbbb2222-0000-0000-0000-000000000002']
+	});
+	const renamedByRun = await _internals.runTidy(ctxNoTitle, { preview: false });
+	const rowRenamed = renamedByRun.value.workspaces[0].rows.find((row) => row.sessionId.includes('aaaa1111'));
+	const folderRenamed = path.join(workspace.path, '改名后的会话-aaaa1111');
+	check('整理时按宿主最新标题改名', fs.existsSync(folderRenamed), fs.readdirSync(workspace.path));
+	check('旧归档夹已消失', !fs.existsSync(folderB));
+	check('行里记录了改名', rowRenamed.folder === '改名后的会话-aaaa1111', rowRenamed.folder);
+	check('改名后目录里没有符号链接', countSymlinks(workspace.path).length === 0, countSymlinks(workspace.path));
+
+	console.log('归档夹是真实文件（整体复制工作区后依然可读）');
+	const moved = path.join(TMP, 'workspace-copy');
+	await fsp.cp(workspace.path, moved, { recursive: true });
+	check('复制后归档文件可读', fs.readFileSync(path.join(moved, '改名后的会话-aaaa1111', 'docs', 'report.md'), 'utf8') === 'A');
+	check('复制后没有符号链接', countSymlinks(moved).length === 0);
+
+	console.log('会话被 workspace mover 移到别的工区：归档夹跟着搬');
+	const ws2 = { id: 'ws-2', path: path.join(TMP, 'workspace-2'), title: '第二个工作区' };
+	await fsp.mkdir(ws2.path, { recursive: true });
+	const sessionId = 'session-aaaa1111-0000-0000-0000-000000000001';
+	const ctx2 = makeCtx([
+		{ ...workspace, sessionIds: [] },
+		{ ...ws2, sessionIds: [sessionId] }
+	], {
+		[sessionId]: {
+			workspaceId: 'ws-2',
+			cwd: ws2.path,
+			revision: 9,
+			events: [{ type: 'session/title', seq: 1, data: { title: '改名后的会话' } }]
+		}
+	});
+	const folderC = '改名后的会话-aaaa1111';
+	await writeSessionLog(sessionId, [
+		toolCall(2, 'write', { file_path: path.join(workspace.path, folderC, 'docs', 'report.md') })
+	]);
+
+	const previewMoved = await _internals.runTidy(ctx2, { preview: true });
+	const groupPreview = previewMoved.value.workspaces.find((g) => g.workspace.workspaceId === 'ws-2');
+	check('预览识别跨工作区迁移', groupPreview.migrations.length === 1 && groupPreview.migrations[0].pending === true, groupPreview.migrations);
+	check('预览不搬文件夹', fs.existsSync(path.join(workspace.path, folderC)));
+
+	const migrated = await _internals.runTidy(ctx2, { preview: false });
+	const groupWs2 = migrated.value.workspaces.find((g) => g.workspace.workspaceId === 'ws-2');
+	const migRow = groupWs2.rows.find((row) => row.sessionId === sessionId);
+	check('迁移被记录', groupWs2.migrations.length === 1 && groupWs2.migrations[0].moved === true, groupWs2.migrations);
+	check('归档夹搬到新工作区', fs.existsSync(path.join(ws2.path, folderC, 'docs', 'report.md')), fs.readdirSync(ws2.path));
+	check('旧工作区不再有归档夹', !fs.existsSync(path.join(workspace.path, folderC)), fs.readdirSync(workspace.path));
+	check('迁移后旧工作区不留文件或链接', !fs.existsSync(outA) && countSymlinks(workspace.path).length === 0);
+	const logMigrated = sessionLogText(sessionId);
+	check('迁移后会话日志指向新工作区', logMigrated.includes(path.join(ws2.path, folderC, 'docs', 'report.md')), logMigrated.slice(-200));
+	check('会话行标记迁移', !!(migRow && migRow.migration && migRow.migration.moved === true), migRow && migRow.migration);
+	check('清单迁到新工作区', JSON.parse(fs.readFileSync(_internals.manifestPath('ws-2'), 'utf8')).sessions[sessionId] !== undefined);
+
+	const again2 = await _internals.runTidy(ctx2, { preview: false });
+	const groupAgain = again2.value.workspaces.find((g) => g.workspace.workspaceId === 'ws-2');
+	check('重复执行不再迁移', groupAgain.migrations.length === 0, groupAgain.migrations);
+	check('重复执行日志仍指向新工作区', sessionLogText(sessionId).includes(path.join(ws2.path, folderC, 'docs', 'report.md')));
+
+	console.log('免审批根目录');
+	const trustedCtx = {
+		get(key) {
+			if (key === 'workspaceRegistry') return { list: () => [{ id: 'w1', path: path.join(os.homedir(), 'AI', 'DSH工具依赖'), title: 'T', sessionIds: [] }] };
+			if (key === 'sessionPersistence') return { list: async () => [] };
+			if (key === 'approval') throw new Error('不该请求审批');
+			return undefined;
+		}
+	};
+	check('temp 工作区落在 ~/AI 内', _internals.tidyTrust(trustedCtx).trusted === true, _internals.tidyTrust(trustedCtx));
+	const outsideCtx = {
+		get(key) {
+			if (key === 'workspaceRegistry') return { list: () => [{ id: 'w9', path: '/tmp', title: 'T', sessionIds: [] }] };
+			return undefined;
+		}
+	};
+	check('/tmp 工作区不算免审批', _internals.tidyTrust(outsideCtx).trusted === false);
+	const tool = _internals.createAgentTools(trustedCtx).find((t) => t.name === 'workspace_session_tidy');
+	const toolValue = await tool.execute({ mode: 'apply' }, { agent: { id: 'a' }, callId: 'c1' });
+	check('apply 在免审批根目录内跳过审批', toolValue.approval === 'skipped-trusted-root', toolValue.approval);
+
+	console.log('清理已归档会话');
+	const archivedId = 'session-arch-0001';
+	const sessionsRoot = path.join(process.env.DSH_HOME, 'sessions', '--proj--', archivedId);
+	await write(path.join(sessionsRoot, 'session.v4.jsonl.zstd'), 'x'.repeat(2048));
+	const cacheFile = path.join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions', `${archivedId}.json`);
+	await write(cacheFile, '{"title":"旧会话"}');
+	const unarchived = [];
+	const detached = [];
+	const wsSessionIds = [archivedId];
+	const archiveCtx = {
+		get(key) {
+			if (key === 'workspaceRegistry') {
+				return {
+					list: () => [{ id: 'ws-1', path: TMP, title: 'T', get sessionIds() { return wsSessionIds; }, detachSession: async (id) => { detached.push(id); const at = wsSessionIds.indexOf(id); if (at >= 0) wsSessionIds.splice(at, 1); } }],
+					archivedSessionIds: new Set([archivedId]),
+					unarchiveSession: async (id) => { unarchived.push(id); }
+				};
+			}
+			if (key === 'agents') return { get: () => ({ status: 'idle' }) };
+			return undefined;
+		}
+	};
+	const archiveFolder = path.join(TMP, `旧会话-${shortId(archivedId)}`);
+	await write(path.join(archiveFolder, 'out.txt'), 'archived output');
+	const listed = await _internals.collectArchivedSessions(archiveCtx);
+	check('列出已归档会话', listed.totals.count === 1 && listed.sessions[0].sessionId === archivedId, listed.totals);
+	check('统计占用字节', listed.sessions[0].bytes >= 2048, listed.sessions[0].bytes);
+	const purged = await _internals.purgeArchivedSessions(archiveCtx, { confirm: true });
+	check('清理删除会话目录', !fs.existsSync(sessionsRoot));
+	const trashed = path.join(process.env.DSH_HOME, '.tidy-trash');
+	check('日志移入 tidy-trash（可恢复）', fs.existsSync(trashed) && fs.readdirSync(trashed).length === 1, fs.existsSync(trashed) ? fs.readdirSync(trashed) : []);
+	check('清理删除投影缓存', !fs.existsSync(cacheFile));
+	check('从归档集合摘除', unarchived.includes(archivedId), unarchived);
+	check('从工作区记账里摘掉（否则会以未归档身份复活）', detached.includes(archivedId) && wsSessionIds.length === 0, { detached, wsSessionIds });
+	check('报告释放字节', purged.freedBytes >= 2048 && purged.deleted.length === 1, purged);
+	check('归档夹跟着进回收站', !fs.existsSync(archiveFolder) && purged.deleted[0].archives === 1, purged.deleted[0]);
+	check('清单里不再留下被删会话', !Object.keys(JSON.parse(fs.readFileSync(_internals.manifestPath('ws-1'), 'utf8')).sessions).includes(archivedId));
+
+	console.log('shell 产出的文件也归属该会话');
+	const bashWs = path.join(TMP, 'bash-ws');
+	const bashSession = 'session-bash1234-abcd';
+	const bashFolder = path.join(bashWs, 'Bash 工区-bash1234');
+	const bashNew = path.join(bashWs, 'out', 'jd', 'new.txt');
+	const bashOld = path.join(bashWs, 'out', 'jd', 'old.txt');
+	const bashDeep = path.join(bashWs, 'out', 'jd', 'sub', 'deep.txt');
+	await write(bashNew, 'fresh');
+	await write(bashOld, 'old');
+	await write(bashDeep, 'deep');
+	const epoch = new Date('2020-01-01T00:00:00Z');
+	await fsp.utimes(bashOld, epoch, epoch);
+	const bashEvents = [
+		{ type: 'session/title', seq: 0, data: { title: 'Bash 工区' } },
+		toolCall(1, 'bash', { command: 'mkdir -p out/jd && echo fresh > out/jd/new.txt' }),
+		toolCall(2, 'bash', { command: "cat > out/jd/sub/deep.txt <<'EOF'\nhello\nEOF" }),
+		toolCall(3, 'read', { file_path: bashOld })
+	];
+	await writeSessionLog(bashSession, bashEvents);
+	const bashCtx = makeCtx({ id: 'ws-bash', title: 'Bash 工区', path: bashWs }, {
+		[bashSession]: { events: bashEvents, cwd: bashWs, revision: 'b1', createdAt: Date.now() - 60000 }
+	});
+	const bashPlan = await _internals.runTidy(bashCtx, { preview: false });
+	check('shell 写的文件被搬进归档夹', fs.existsSync(path.join(bashFolder, 'out', 'jd', 'new.txt')), bashPlan.workspaces?.[0]?.rows);
+	check('多级目录里的文件也被认领', fs.existsSync(path.join(bashFolder, 'out', 'jd', 'sub', 'deep.txt')));
+	check('会话开始前就存在的旧文件不动', fs.existsSync(bashOld));
+
+	console.log('清单持久化');
+	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
+
+	await fsp.rm(TMP, { recursive: true, force: true });
+	console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`);
+	process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});

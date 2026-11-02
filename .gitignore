@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+.self-test/
+
+# 打包产物
+*.tgz
+*.tar.gz
+
+# 系统与编辑器
+.DS_Store
+*.log
+*.swp
+.vscode/
+.idea/
