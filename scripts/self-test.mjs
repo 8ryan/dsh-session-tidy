@@ -470,6 +470,31 @@ async function main() {
 	check('多级目录里的文件也被认领', fs.existsSync(path.join(bashFolder, 'out', 'jd', 'sub', 'deep.txt')));
 	check('会话开始前就存在的旧文件不动', fs.existsSync(bashOld));
 
+	console.log('旧版本已归档、日志仍是旧路径');
+	const repairWs = path.join(TMP, 'legacy-ws');
+	const repairSession = 'session-1e9a0000-abcd';
+	const repairTitle = '旧归档会话';
+	const repairFolderName = `${repairTitle}-${shortId(repairSession)}`;
+	const repairRel = path.join('项目制度解读', '旧文件.html');
+	const repairOld = path.join(repairWs, repairRel);
+	const repairArchived = path.join(repairWs, repairFolderName, repairRel);
+	await write(repairArchived, '<html>archived</html>');
+	const repairEvents = [
+		{ type: 'session/title', seq: 0, data: { title: repairTitle } },
+		toolCall(1, 'write', { file_path: repairOld })
+	];
+	await writeSessionLog(repairSession, repairEvents);
+	const repairCtx = makeCtx({ id: 'ws-legacy', title: '旧归档', path: repairWs }, {
+		[repairSession]: { events: repairEvents, cwd: repairWs, revision: 'l1', createdAt: Date.now() - 60000 }
+	});
+	await _internals.runTidy(repairCtx, { preview: false });
+	const repairText = sessionLogText(repairSession);
+	check('旧路径被改写到归档位置', repairText.includes(repairArchived), repairText.slice(-400));
+	check('日志里不再保留旧路径', !repairText.includes(repairOld), repairText.slice(-400));
+	const repairEntry = JSON.parse(fs.readFileSync(_internals.manifestPath('ws-legacy'), 'utf8')).sessions[repairSession] ?? {};
+	check('清单补写了 links', Array.isArray(repairEntry.links) && repairEntry.links.some((link) => link.link === repairRel), repairEntry.links);
+	check('对账版本已记录', repairEntry.refRepairVersion === _internals.REF_REPAIR_VERSION, repairEntry.refRepairVersion);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
