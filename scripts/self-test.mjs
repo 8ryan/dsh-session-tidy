@@ -71,7 +71,7 @@ function countSymlinks(dir, found = []) {
 	return found;
 }
 
-function makeCtx(workspaceOrList, sessions) {
+function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 	const workspaces = Array.isArray(workspaceOrList) ? workspaceOrList : [workspaceOrList];
 	const primary = workspaces[0];
 	const events = new Map();
@@ -107,6 +107,9 @@ function makeCtx(workspaceOrList, sessions) {
 			}
 			if (key === 'agents') {
 				return { get: (id) => ({ status: sessions[id]?.running ? 'running' : 'idle' }) };
+			}
+			if (key === 'sessions') {
+				return { get: (id) => openSessions.has(id) ? { header: { id } } : undefined };
 			}
 			return undefined;
 		},
@@ -198,7 +201,7 @@ async function main() {
 	check('无关文件没动', fs.readFileSync(untouched, 'utf8') === 'N');
 	check('进行中会话文件没动', fs.readFileSync(path.join(workspace.path, 'busy.txt'), 'utf8') === 'busy');
 
-	console.log('进行中的会话只改名、不动文件');
+	console.log('进行中的会话不改名、不动文件');
 	const cacheDirB = path.join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions');
 	await fsp.mkdir(cacheDirB, { recursive: true });
 	await write(path.join(cacheDirB, 'session-bbbb2222-0000-0000-0000-000000000002.json'), JSON.stringify({
@@ -207,7 +210,7 @@ async function main() {
 	await write(path.join(workspace.path, '仍在运行-bbbb2222', 'busy.txt'), 'busy');
 	const runNamedCtx = await _internals.runTidy(ctx, { preview: false });
 	const rowB2 = runNamedCtx.value.workspaces[0].rows.find((row) => row.sessionId.includes('bbbb2222'));
-	check('运行中会话的归档夹跟随改名', fs.existsSync(path.join(workspace.path, '改过名的运行中会话-bbbb2222', 'busy.txt')), fs.readdirSync(workspace.path));
+	check('运行中会话的归档夹不改名', fs.existsSync(path.join(workspace.path, '仍在运行-bbbb2222', 'busy.txt')) && !fs.existsSync(path.join(workspace.path, '改过名的运行中会话-bbbb2222')), fs.readdirSync(workspace.path));
 	check('运行中会话状态仍是跳过', rowB2.status === 'skipped' && rowB2.running === true, rowB2);
 	check('运行中会话的文件没被移动', fs.readFileSync(path.join(workspace.path, 'busy.txt'), 'utf8') === 'busy');
 
@@ -494,6 +497,32 @@ async function main() {
 	const repairEntry = JSON.parse(fs.readFileSync(_internals.manifestPath('ws-legacy'), 'utf8')).sessions[repairSession] ?? {};
 	check('清单补写了 links', Array.isArray(repairEntry.links) && repairEntry.links.some((link) => link.link === repairRel), repairEntry.links);
 	check('对账版本已记录', repairEntry.refRepairVersion === _internals.REF_REPAIR_VERSION, repairEntry.refRepairVersion);
+
+	console.log('会话打开期间不改名，关闭后再整理');
+	const openWs = path.join(TMP, 'open-ws');
+	const openSession = 'session-0abc1234-0000';
+	const openTitle = '原名称';
+	const openFolder = `${openTitle}-${shortId(openSession)}`;
+	const openRel = path.join('docs', 'a.md');
+	await write(path.join(openWs, openFolder, openRel), 'open');
+	const openEvents = [
+		{ type: 'session/title', seq: 0, data: { title: openTitle } },
+		toolCall(1, 'write', { file_path: path.join(openWs, openFolder, openRel) })
+	];
+	await writeSessionLog(openSession, openEvents);
+	const openSet = new Set([openSession]);
+	const openCtx = makeCtx({ id: 'ws-open', title: '打开态', path: openWs }, {
+		[openSession]: { events: openEvents, cwd: openWs, revision: 'o1', createdAt: Date.now() - 60000 }
+	}, openSet);
+	const deferred = await _internals.renameSessionArchive(openCtx, openSession, '新名称');
+	const openNewFolder = `新名称-${shortId(openSession)}`;
+	check('打开时改名被推迟', deferred === false, deferred);
+	check('打开时归档夹仍是旧名', fs.existsSync(path.join(openWs, openFolder)) && !fs.existsSync(path.join(openWs, openNewFolder)), fs.readdirSync(openWs));
+	check('打开时日志未被改写', sessionLogText(openSession).includes(path.join(openWs, openFolder, openRel)));
+	openSet.clear();
+	await _internals.runTidy(openCtx, { preview: false });
+	check('关闭后归档夹改名', fs.existsSync(path.join(openWs, openNewFolder)) && !fs.existsSync(path.join(openWs, openFolder)), fs.readdirSync(openWs));
+	check('关闭后日志指向新归档夹', sessionLogText(openSession).includes(path.join(openWs, openNewFolder, openRel)), sessionLogText(openSession).slice(-200));
 
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
