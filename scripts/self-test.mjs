@@ -649,6 +649,27 @@ async function main() {
 	const lateRow = lateResult.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === lateParent);
 	check('重新扫描统计到子会话文件', lateRow?.childFiles === 1, lateRow);
 
+	console.log('pip install --target 目录也会归档');
+	const pipWs = path.join(TMP, 'pip-ws');
+	const pipSession = 'session-pip1111-0000';
+	const pipRel = path.join('项目', '.pylib', 'yaml', '__init__.py');
+	const pipAbs = path.join(pipWs, pipRel);
+	await write(pipAbs, '# dependency');
+	await write(path.join(pipWs, '项目', '.pylib', 'yaml', '__pycache__', 'x.pyc'), 'junk');
+	const pipCommand = `cd "${pipWs}" && python3 -m pip install --quiet --target ./项目/.pylib pyyaml`;
+	const pipEvents = [
+		{ type: 'session/title', seq: 0, data: { title: 'pip 目标' } },
+		toolCall(1, 'bash', { command: pipCommand })
+	];
+	await writeSessionLog(pipSession, pipEvents);
+	const pipCtx = makeCtx({ id: 'ws-pip', title: 'pip 目标', path: pipWs }, {
+		[pipSession]: { events: pipEvents, cwd: pipWs, revision: 'p1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(pipCtx, { preview: false });
+	const pipFolder = `pip 目标-${shortId(pipSession)}`;
+	check('pip --target 的依赖文件进入归档夹', fs.existsSync(path.join(pipWs, pipFolder, pipRel)), fs.readdirSync(pipWs));
+	check('pip --target 的根部目录被清掉', !fs.existsSync(path.join(pipWs, '项目')), fs.readdirSync(pipWs));
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
