@@ -670,6 +670,32 @@ async function main() {
 	check('pip --target 的依赖文件进入归档夹', fs.existsSync(path.join(pipWs, pipFolder, pipRel)), fs.readdirSync(pipWs));
 	check('pip --target 的根部目录被清掉', !fs.existsSync(path.join(pipWs, '项目')), fs.readdirSync(pipWs));
 
+	console.log('同名项目目录补收');
+	const dirWs = path.join(TMP, 'dir-ws');
+	const dirSession = 'session-dir1111-0000';
+	const dirBaseRel = path.join('项目', 'base.txt');
+	await write(path.join(dirWs, dirBaseRel), 'base');
+	const dirEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '项目会话' } },
+		toolCall(1, 'write', { file_path: path.join(dirWs, dirBaseRel) })
+	];
+	await writeSessionLog(dirSession, dirEvents);
+	const dirCtx = makeCtx({ id: 'ws-dir', title: '项目会话', path: dirWs }, {
+		[dirSession]: { events: dirEvents, cwd: dirWs, revision: 'd1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(dirCtx, { preview: false });
+	const dirFolder = `项目会话-${shortId(dirSession)}`;
+	const dirExtraRel = path.join('项目', 'sources', 'extra.py');
+	await write(path.join(dirWs, dirExtraRel), '# 外部输入但属于同一项目目录');
+	const dirPreview = await _internals.runTidy(dirCtx, { preview: true });
+	const dirRow = dirPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dirSession);
+	check('preview 把同名目录里的未归档文件列出来', dirRow?.files?.includes(dirExtraRel), dirRow?.files);
+	const dirApply = await _internals.runTidy(dirCtx, { preview: false });
+	const dirRow2 = dirApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dirSession);
+	check('同名目录的未归档文件被补收', fs.existsSync(path.join(dirWs, dirFolder, dirExtraRel)), fs.readdirSync(path.join(dirWs, dirFolder, '项目')));
+	check('根部同名目录被收干净', !fs.existsSync(path.join(dirWs, '项目')), fs.readdirSync(dirWs));
+	check('补收数量被记录', dirRow2?.adopted === 1, dirRow2);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
