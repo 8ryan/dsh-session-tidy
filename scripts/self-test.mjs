@@ -78,7 +78,14 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 	for (const [id, def] of Object.entries(sessions)) events.set(id, def.events);
 	const sessionWorkspace = (id) => workspaces.find((w) => w.id === (sessions[id].workspaceId ?? primary.id)) ?? primary;
 	const snapshots = Object.entries(sessions).map(([id, def], index) => ({
-		header: { id, cwd: def.cwd ?? sessionWorkspace(id).path, createdAt: def.createdAt ?? (1000 + index) },
+		header: {
+			id,
+			cwd: def.cwd ?? sessionWorkspace(id).path,
+			createdAt: def.createdAt ?? (1000 + index),
+			parentSession: def.parentSession,
+			origin: def.origin,
+			delegationDepth: def.delegationDepth
+		},
 		revision: def.revision ?? 1,
 		sizeBytes: 1
 	}));
@@ -91,7 +98,7 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 						id: workspace.id,
 						path: workspace.path,
 						title: workspace.title,
-						sessionIds: workspace.sessionIds ?? Object.keys(sessions).filter((id) => sessionWorkspace(id).id === workspace.id)
+						sessionIds: workspace.sessionIds ?? Object.keys(sessions).filter((id) => !sessions[id].parentSession && sessionWorkspace(id).id === workspace.id)
 					}))
 				};
 			}
@@ -99,7 +106,12 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 				return {
 					list: async () => snapshots,
 					open: async (id) => ({
-						header: { id, cwd: sessions[id]?.cwd ?? sessionWorkspace(id).path },
+						header: {
+							id,
+							cwd: sessions[id]?.cwd ?? sessionWorkspace(id).path,
+							parentSession: sessions[id]?.parentSession,
+							origin: sessions[id]?.origin
+						},
 						read: async () => ({ eventState: {}, events: events.get(id) ?? [] }),
 						close: async () => {}
 					})
@@ -523,6 +535,119 @@ async function main() {
 	await _internals.runTidy(openCtx, { preview: false });
 	check('关闭后归档夹改名', fs.existsSync(path.join(openWs, openNewFolder)) && !fs.existsSync(path.join(openWs, openFolder)), fs.readdirSync(openWs));
 	check('关闭后日志指向新归档夹', sessionLogText(openSession).includes(path.join(openWs, openNewFolder, openRel)), sessionLogText(openSession).slice(-200));
+
+	console.log('子会话写出的文件归入父会话归档夹');
+	const childWs = path.join(TMP, 'child-ws');
+	const parentSession = 'session-cafe1111-0000';
+	const childSession = 'cafe2222-0000';
+	const parentTitle = '父会话';
+	const childRel = path.join('项目文件', 'facts', '要点.md');
+	const childAbs = path.join(childWs, childRel);
+	await write(childAbs, '# 要点');
+	const parentEvents = [{ type: 'session/title', seq: 0, data: { title: parentTitle } }];
+	const childEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '子任务' } },
+		toolCall(1, 'write', { file_path: childAbs })
+	];
+	await writeSessionLog(parentSession, parentEvents);
+	await writeSessionLog(childSession, childEvents);
+	const childCtx = makeCtx({ id: 'ws-child', title: '子会话工作区', path: childWs }, {
+		[parentSession]: { events: parentEvents, cwd: childWs, revision: 'c1', createdAt: Date.now() - 60000 },
+		[childSession]: {
+			events: childEvents,
+			cwd: childWs,
+			revision: 'c2',
+			createdAt: Date.now() - 30000,
+			parentSession,
+			origin: 'subagent',
+			delegationDepth: 1
+		}
+	});
+	const childResult = await _internals.runTidy(childCtx, { preview: false });
+	const childFolder = `${parentTitle}-${shortId(parentSession)}`;
+	const childArchived = path.join(childWs, childFolder, childRel);
+	check('子会话文件进入父归档夹', fs.existsSync(childArchived), fs.readdirSync(childWs));
+	check('工作区根部不再有子会话文件', !fs.existsSync(childAbs));
+	const childManifest = JSON.parse(fs.readFileSync(_internals.manifestPath('ws-child'), 'utf8'));
+	const childLinks = childManifest.sessions[parentSession]?.links ?? [];
+	check('父清单登记了子会话文件', childLinks.some((link) => link.link === childRel), childLinks);
+	check('子会话没有独立清单条目', !childManifest.sessions[childSession], Object.keys(childManifest.sessions));
+	check('子会话日志改写到父归档夹', sessionLogText(childSession).includes(childArchived), sessionLogText(childSession).slice(-400));
+	const parentRow = childResult.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === parentSession);
+	check('父会话行记录了子会话数', parentRow?.childSessions === 1 && parentRow?.childFiles === 1, parentRow);
+
+	console.log('子会话进行中时，父会话也推迟整理');
+	const busyWs = path.join(TMP, 'busy-child-ws');
+	const busyParent = 'session-busy1111-0000';
+	const busyChild = 'busy2222-0000';
+	const busyRel = path.join('项目文件', 'facts', '进行中.md');
+	const busyAbs = path.join(busyWs, busyRel);
+	await write(busyAbs, '# busy');
+	const busyEvents = [{ type: 'session/title', seq: 0, data: { title: '忙碌父会话' } }];
+	const busyChildEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '忙碌子任务' } },
+		toolCall(1, 'write', { file_path: busyAbs })
+	];
+	await writeSessionLog(busyParent, busyEvents);
+	await writeSessionLog(busyChild, busyChildEvents);
+	const busyChildDef = {
+		events: busyChildEvents,
+		cwd: busyWs,
+		revision: 'b2',
+		createdAt: Date.now() - 30000,
+		parentSession: busyParent,
+		origin: 'subagent',
+		delegationDepth: 1,
+		running: true
+	};
+	const busyCtx = makeCtx({ id: 'ws-busy', title: '子会话进行中', path: busyWs }, {
+		[busyParent]: { events: busyEvents, cwd: busyWs, revision: 'b1', createdAt: Date.now() - 60000 },
+		[busyChild]: busyChildDef
+	});
+	await _internals.runTidy(busyCtx, { preview: false });
+	check('子会话进行中时文件不动', fs.existsSync(busyAbs), fs.readdirSync(busyWs));
+	check('子会话进行中时不建归档夹', !fs.existsSync(path.join(busyWs, `忙碌父会话-${shortId(busyParent)}`)), fs.readdirSync(busyWs));
+	busyChildDef.running = false;
+	await _internals.runTidy(busyCtx, { preview: false });
+	check('子会话结束后再归档', fs.existsSync(path.join(busyWs, `忙碌父会话-${shortId(busyParent)}`, busyRel)), fs.readdirSync(busyWs));
+
+	console.log('父会话已扫描后，子会话再写文件仍会归档');
+	const lateWs = path.join(TMP, 'late-child-ws');
+	const lateParent = 'session-late1111-0000';
+	const lateChild = 'late2222-0000';
+	const lateRel = path.join('项目文件', 'facts', '后来.md');
+	const lateAbs = path.join(lateWs, lateRel);
+	const lateParentEvents = [{ type: 'session/title', seq: 0, data: { title: '后来父会话' } }];
+	const lateChildTitle = [{ type: 'session/title', seq: 0, data: { title: '后来子任务' } }];
+	const lateChildDef = {
+		events: lateChildTitle,
+		cwd: lateWs,
+		revision: 'l1',
+		createdAt: Date.now() - 30000,
+		parentSession: lateParent,
+		origin: 'subagent',
+		delegationDepth: 1
+	};
+	const lateCtx = makeCtx({ id: 'ws-late', title: '后来归档', path: lateWs }, {
+		[lateParent]: { events: lateParentEvents, cwd: lateWs, revision: 'l0', createdAt: Date.now() - 60000 },
+		[lateChild]: lateChildDef
+	});
+	await _internals.runTidy(lateCtx, { preview: false });
+	await write(lateAbs, '# 后来');
+	const lateChildDef2 = {
+		...lateChildDef,
+		revision: 'l2',
+		events: [...lateChildTitle, toolCall(2, 'write', { file_path: lateAbs })]
+	};
+	const lateCtx2 = makeCtx({ id: 'ws-late', title: '后来归档', path: lateWs }, {
+		[lateParent]: { events: lateParentEvents, cwd: lateWs, revision: 'l0', createdAt: Date.now() - 60000 },
+		[lateChild]: lateChildDef2
+	});
+	const lateResult = await _internals.runTidy(lateCtx2, { preview: false });
+	const lateFolder = `后来父会话-${shortId(lateParent)}`;
+	check('父会话已扫描后子会话新文件仍归入归档夹', fs.existsSync(path.join(lateWs, lateFolder, lateRel)), fs.readdirSync(lateWs));
+	const lateRow = lateResult.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === lateParent);
+	check('重新扫描统计到子会话文件', lateRow?.childFiles === 1, lateRow);
 
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
