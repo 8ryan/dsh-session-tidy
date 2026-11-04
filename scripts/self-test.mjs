@@ -804,6 +804,15 @@ async function main() {
 	const renameBad = await _internals.renameWorkspaceFolder(renameCtx, { workspaceId: 'ws-rename', newName: 'a/b', dryRun: true });
 	check('改名拒绝非法文件夹名', renameBad?.ok === false && renameBad.error?.code === 'bad-request', renameBad);
 
+	console.log('改名预检缺失文件');
+	const missingFile = path.join(renameWs, 'gone.docx');
+	const missingCtx = makeCtx(
+		{ id: 'ws-missing', path: renameWs, title: '缺失文件' },
+		{ 'session-9999aaaa-0000': { events: [{ type: 'deliverables/presented', data: { files: [{ path: missingFile }] } }] } }
+	);
+	const missingList = await _internals.collectMissingWorkspaceReferences(missingCtx, ['session-9999aaaa-0000'], renameWs, renameWs);
+	check('缺失产物被预检发现', missingList.length === 1 && missingList[0].rel === 'gone.docx', missingList);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
