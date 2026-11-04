@@ -3484,7 +3484,18 @@ window.__ModuleLoader__.load({
 						throw new Error(msg);
 					}
 					setPlan(res.value);
-					if (payload.confirm === true) setNote(t("renameDone", { path: res.value.to }));
+					if (payload.confirm === true) {
+						setItems(function (prev) {
+							return prev.map(function (it) {
+								return it.workspaceId === res.value.workspaceId
+									? Object.assign({}, it, { path: res.value.to, title: res.value.title || it.title })
+									: it;
+							});
+						});
+						setParent(parentOf(res.value.to));
+						setName(baseName(res.value.to));
+						setNote(t("renameDone", { path: res.value.to }));
+					}
 					return res.value;
 				} catch (err) {
 					setNote(String((err && err.message) || err));
