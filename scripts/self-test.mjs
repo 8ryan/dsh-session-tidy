@@ -690,6 +690,26 @@ async function main() {
 	check('改名后的根部目录被清掉', !fs.existsSync(path.join(mvWs, 'new')), fs.readdirSync(mvWs));
 	check('改名目录记录了移动数', mvRow?.moved >= 1, mvRow);
 
+	console.log('mv 文件进已有目录只收该文件');
+	const intoWs = path.join(TMP, 'mv-into-ws');
+	const intoSession = 'session-mv2222-0000';
+	await write(path.join(intoWs, 'target', 'keep.md'), 'keep');
+	await write(path.join(intoWs, 'a.md'), 'moved file');
+	await fsp.rename(path.join(intoWs, 'a.md'), path.join(intoWs, 'target', 'a.md'));
+	const intoEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '移入目录会话' } },
+		toolCall(1, 'bash', { command: `cd "${intoWs}" && mv a.md target/` })
+	];
+	await writeSessionLog(intoSession, intoEvents);
+	const intoCtx = makeCtx({ id: 'ws-mv-into', title: '移入目录会话', path: intoWs }, {
+		[intoSession]: { events: intoEvents, cwd: intoWs, revision: 'm1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(intoCtx, { preview: false });
+	const intoFolder = `移入目录会话-${shortId(intoSession)}`;
+	check('移入目录的文件进入归档夹', fs.existsSync(path.join(intoWs, intoFolder, 'target', 'a.md')), fs.readdirSync(intoWs));
+	check('目录里原有的文件不被吸走', fs.existsSync(path.join(intoWs, 'target', 'keep.md')), fs.readdirSync(intoWs));
+	check('归档夹里没有原有文件', !fs.existsSync(path.join(intoWs, intoFolder, 'target', 'keep.md')), fs.readdirSync(path.join(intoWs, intoFolder, 'target')));
+
 	console.log('会话只建空目录时清理掉');
 	const emptyWs = path.join(TMP, 'empty-ws');
 	const emptySession = 'session-empty1111-0000';
