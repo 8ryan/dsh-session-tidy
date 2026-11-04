@@ -935,6 +935,7 @@ window.__ModuleLoader__.load({
 					renameDone: "✓ 已改名：{path}",
 					renameBlocked: "有 {n} 个会话仍驻留内存或档案缺失，已停止；请关闭这些会话或重启 DSH。",
 					renameWarnings: "完成但有警告：",
+					renameMissing: "有 {n} 个会话引用的文件已不存在（改名后仍会打不开）",
 					renameNoWorkspaces: "暂无工作区",
 					renameOpenNote: "改名期间工作区必须没有打开或运行的会话。"
 				},
@@ -1157,6 +1158,7 @@ window.__ModuleLoader__.load({
 					renameDone: "✓ Renamed: {path}",
 					renameBlocked: "{n} session(s) are still resident or missing an archive; stopped. Close them or restart DSH.",
 					renameWarnings: "Finished with warnings:",
+					renameMissing: "{n} referenced file(s) are missing and will still fail to open after the rename",
 					renameNoWorkspaces: "No workspaces",
 					renameOpenNote: "No session in this workspace may be open or running during the rename."
 				}
@@ -3533,8 +3535,10 @@ window.__ModuleLoader__.load({
 					h("button", { className: "wsm-btn small primary", disabled: busy || !name.trim(), onClick: apply }, t("renameApply"))
 				));
 				if (plan) {
+					var missing = plan.missingFiles || [];
 					rows.push(h("div", { className: "wsm-note", key: "plan" },
 						t("renameSessions") + ": " + plan.sessionCount + " · " + t("renamePreview") + ": " + (plan.blocked && plan.blocked.length ? plan.blocked.length : 0) + "\n" +
+						(missing.length ? t("renameMissing", { n: missing.length }) + ": " + missing.slice(0, 5).map(function (m) { return m.rel; }).join("、") + "\n" : "") +
 						t("renameOpenNote")
 					));
 				}
