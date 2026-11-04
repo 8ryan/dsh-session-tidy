@@ -670,6 +670,25 @@ async function main() {
 	check('pip --target 的依赖文件进入归档夹', fs.existsSync(path.join(pipWs, pipFolder, pipRel)), fs.readdirSync(pipWs));
 	check('pip --target 的根部目录被清掉', !fs.existsSync(path.join(pipWs, '项目')), fs.readdirSync(pipWs));
 
+	console.log('会话只建空目录时清理掉');
+	const emptyWs = path.join(TMP, 'empty-ws');
+	const emptySession = 'session-empty1111-0000';
+	const emptyDir = path.join(emptyWs, 'doc_check');
+	await fsp.mkdir(emptyDir, { recursive: true });
+	const emptyEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '空目录会话' } },
+		toolCall(1, 'bash', { command: `cd "${emptyWs}" && mkdir -p doc_check` })
+	];
+	await writeSessionLog(emptySession, emptyEvents);
+	const emptyCtx = makeCtx({ id: 'ws-empty', title: '空目录会话', path: emptyWs }, {
+		[emptySession]: { events: emptyEvents, cwd: emptyWs, revision: 'e1', createdAt: Date.now() - 30000 }
+	});
+	const emptyResult = await _internals.runTidy(emptyCtx, { preview: false });
+	const emptyRow = emptyResult.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === emptySession);
+	check('空目录被清理', !fs.existsSync(emptyDir), fs.readdirSync(emptyWs));
+	check('空目录不会建归档夹', !fs.existsSync(path.join(emptyWs, `空目录会话-${shortId(emptySession)}`)), fs.readdirSync(emptyWs));
+	check('空目录清理数量被记录', emptyRow?.cleanedDirs === 1, emptyRow);
+
 	console.log('同名项目目录补收');
 	const dirWs = path.join(TMP, 'dir-ws');
 	const dirSession = 'session-dir1111-0000';
