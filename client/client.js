@@ -917,7 +917,26 @@ window.__ModuleLoader__.load({
 					dataSummary: "数据保护：回收站 {r} 项（{rSize}）· 备份 {b} 份（{bSize}）",
 					dataCleanupBtn: "清理 30 天前的数据",
 					dataCleanupConfirm: "将清理 {r} 个回收站条目和 {b} 份备份（删除于 30 天前），释放 {size}。继续？",
-					dataCleanedMsg: "✓ 已清理 {r} 个回收站条目、{b} 份备份，释放 {size}"
+					dataCleanedMsg: "✓ 已清理 {r} 个回收站条目、{b} 份备份，释放 {size}",
+					renameSection: "工作区改名",
+					renameHelp: "安全改名或移动工作区文件夹：自动更新注册表、会话档案与文件卡片里的路径。",
+					renameWorkspace: "工作区",
+					renameName: "新文件夹名称",
+					renameNamePh: "例如 02 我的工作区",
+					renameParent: "新父目录（可选）",
+					renameParentPh: "留空表示只改文件夹名；填绝对路径可移到新父目录",
+					renameCurrent: "当前路径",
+					renameTarget: "新路径",
+					renameSessions: "受影响会话",
+					renamePreview: "预检",
+					renameApply: "改名并迁移",
+					renameConfirm: "将把「{title}」改名为：\n{from}\n→ {to}\n受影响会话 {n} 个。改名期间这些会话必须全部关闭。继续？",
+					renameBusy: "处理中…",
+					renameDone: "✓ 已改名：{path}",
+					renameBlocked: "有 {n} 个会话仍驻留内存或档案缺失，已停止；请关闭这些会话或重启 DSH。",
+					renameWarnings: "完成但有警告：",
+					renameNoWorkspaces: "暂无工作区",
+					renameOpenNote: "改名期间工作区必须没有打开或运行的会话。"
 				},
 				en: {
 					confirmTitle: "Move session across workspaces",
@@ -1120,7 +1139,26 @@ window.__ModuleLoader__.load({
 					dataSummary: "Data protection: recycle bin {r} items ({rSize}) · backups {b} copies ({bSize})",
 					dataCleanupBtn: "Clean data older than 30 days",
 					dataCleanupConfirm: "This will purge {r} recycle entries and {b} backups (older than 30 days), freeing {size}. Continue?",
-					dataCleanedMsg: "✓ Purged {r} recycle entries and {b} backups, freed {size}"
+					dataCleanedMsg: "✓ Purged {r} recycle entries and {b} backups, freed {size}",
+					renameSection: "Rename workspace",
+					renameHelp: "Safely rename or move a workspace folder; registry, session archives and file-card paths are updated together.",
+					renameWorkspace: "Workspace",
+					renameName: "New folder name",
+					renameNamePh: "e.g. 02 My Workspace",
+					renameParent: "New parent folder (optional)",
+					renameParentPh: "Leave blank to rename in place; enter an absolute path to move it",
+					renameCurrent: "Current path",
+					renameTarget: "New path",
+					renameSessions: "Affected sessions",
+					renamePreview: "Preview",
+					renameApply: "Rename and migrate",
+					renameConfirm: "Rename \"{title}\" to:\n{from}\n→ {to}\n{n} session(s) are affected. All of them must be closed. Continue?",
+					renameBusy: "Working…",
+					renameDone: "✓ Renamed: {path}",
+					renameBlocked: "{n} session(s) are still resident or missing an archive; stopped. Close them or restart DSH.",
+					renameWarnings: "Finished with warnings:",
+					renameNoWorkspaces: "No workspaces",
+					renameOpenNote: "No session in this workspace may be open or running during the rename."
 				}
 			};
 			const lang = (navigator.language || "en").toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -3374,6 +3412,138 @@ window.__ModuleLoader__.load({
 			return { inject: inject, apply: apply };
 		}
 
+		function WorkspaceRenamePanel(props) {
+			var rpcCall = props.rpcCall;
+			var useState = React.useState;
+			var useEffect = React.useEffect;
+			var itemsState = useState([]);
+			var items = itemsState[0], setItems = itemsState[1];
+			var idState = useState("");
+			var workspaceId = idState[0], setWorkspaceId = idState[1];
+			var nameState = useState("");
+			var name = nameState[0], setName = nameState[1];
+			var parentState = useState("");
+			var parent = parentState[0], setParent = parentState[1];
+			var busyState = useState(false);
+			var busy = busyState[0], setBusy = busyState[1];
+			var noteState = useState("");
+			var note = noteState[0], setNote = noteState[1];
+			var planState = useState(null);
+			var plan = planState[0], setPlan = planState[1];
+
+			var baseName = function (p) {
+				var s = String(p || "").replace(/\/+$/, "");
+				var i = s.lastIndexOf("/");
+				return i >= 0 ? s.slice(i + 1) : s;
+			};
+			var parentOf = function (p) {
+				var s = String(p || "").replace(/\/+$/, "");
+				var i = s.lastIndexOf("/");
+				return i > 0 ? s.slice(0, i) : "/";
+			};
+			var selected = items.find(function (it) { return it.workspaceId === workspaceId; }) || null;
+			var target = selected && name.trim()
+				? (parent.trim() ? parent.trim().replace(/\/+$/, "") : parentOf(selected.path)) + "/" + name.trim()
+				: "";
+
+			useEffect(function () {
+				var alive = true;
+				void (async function () {
+					try {
+						var res = await rpcCall("mover.workspaces");
+						if (!alive) return;
+						if (!res || !res.ok) throw new Error((res && res.error && res.error.message) || "workspace list unavailable");
+						var list = (res.value && res.value.items) || [];
+						setItems(list);
+						if (list.length > 0) setWorkspaceId(function (prev) { return prev || list[0].workspaceId; });
+					} catch (err) {
+						if (alive) setNote(String((err && err.message) || err));
+					}
+				})();
+				return function () { alive = false; };
+			}, [rpcCall]);
+
+			useEffect(function () {
+				if (!selected) return;
+				setName(baseName(selected.path));
+				setParent(parentOf(selected.path));
+				setPlan(null);
+				setNote("");
+			}, [workspaceId, items.length]);
+
+			var call = async function (payload) {
+				setBusy(true);
+				setNote("");
+				try {
+					var res = await rpcCall("tidy.workspaceRename", payload);
+					if (!res || !res.ok) {
+						var msg = (res && res.error && res.error.message) || "rename failed";
+						if (res && res.error && Array.isArray(res.error.details && res.error.details.blocked)) {
+							msg += "\n" + res.error.details.blocked.map(function (b) { return b.sessionId + ": " + b.reason; }).join("\n");
+						}
+						throw new Error(msg);
+					}
+					setPlan(res.value);
+					if (payload.confirm === true) setNote(t("renameDone", { path: res.value.to }));
+					return res.value;
+				} catch (err) {
+					setNote(String((err && err.message) || err));
+					return null;
+				} finally {
+					setBusy(false);
+				}
+			};
+
+			var preview = function () {
+				if (!selected || !name.trim()) return;
+				void call({ workspaceId: selected.workspaceId, newName: name.trim(), newParent: parent.trim() || undefined, dryRun: true });
+			};
+			var apply = function () {
+				if (!selected || !name.trim()) return;
+				var confirmed = window.confirm(t("renameConfirm", { title: selected.title || selected.workspaceId, from: selected.path, to: target, n: (plan && plan.sessionCount) || 0 }));
+				if (!confirmed) return;
+				void call({ workspaceId: selected.workspaceId, newName: name.trim(), newParent: parent.trim() || undefined, confirm: true });
+			};
+
+			var rows = [];
+			if (selected) {
+				rows.push(h("div", { className: "wsm-row", key: "current" }, h("span", null, t("renameCurrent") + ": "), h("span", { className: "wsm-mono" }, selected.path)));
+				rows.push(h("div", { className: "wsm-row", key: "name" },
+					h("span", null, t("renameName") + ": "),
+					h("input", { className: "wsm-input", value: name, placeholder: t("renameNamePh"), onChange: function (e) { setName(e.target.value); setPlan(null); } })
+				));
+				rows.push(h("div", { className: "wsm-row", key: "parent" },
+					h("span", null, t("renameParent") + ": "),
+					h("input", { className: "wsm-input", value: parent, placeholder: t("renameParentPh"), onChange: function (e) { setParent(e.target.value); setPlan(null); } })
+				));
+				rows.push(h("div", { className: "wsm-row", key: "target" }, h("span", null, t("renameTarget") + ": "), h("span", { className: "wsm-mono" }, target || "—")));
+				rows.push(h("div", { className: "wsm-row", key: "actions" },
+					h("button", { className: "wsm-btn small", disabled: busy || !name.trim(), onClick: preview }, busy ? t("renameBusy") : t("renamePreview")),
+					h("button", { className: "wsm-btn small primary", disabled: busy || !name.trim(), onClick: apply }, t("renameApply"))
+				));
+				if (plan) {
+					rows.push(h("div", { className: "wsm-note", key: "plan" },
+						t("renameSessions") + ": " + plan.sessionCount + " · " + t("renamePreview") + ": " + (plan.blocked && plan.blocked.length ? plan.blocked.length : 0) + "\n" +
+						t("renameOpenNote")
+					));
+				}
+			}
+			return h("div", { className: "wsm-panel" },
+				h("h3", null, t("renameSection")),
+				h("div", { className: "wsm-note" }, t("renameHelp")),
+				items.length === 0
+					? h("div", { className: "wsm-note" }, t("renameNoWorkspaces"))
+					: h("div", { className: "wsm-row" },
+						h("span", null, t("renameWorkspace") + ": "),
+						h("select", { className: "wsm-select", value: workspaceId, onChange: function (e) { setWorkspaceId(e.target.value); } },
+							items.map(function (it) { return h("option", { key: it.workspaceId, value: it.workspaceId }, (it.title || it.workspaceId) + " — " + it.path); })
+						)
+					),
+				rows,
+				note ? h("div", { className: "wsm-note", style: { color: /^✓/.test(note) ? "var(--dsw-alias-state-success-primary,#15803d)" : "var(--dsw-alias-state-error-primary,#dc2626)" } }, note) : null
+			);
+		}
+
 		function apply(ctx) {
 			var connection = ctx.connection;
 			var rpcCall = makeRpc(connection);
@@ -3387,6 +3557,17 @@ window.__ModuleLoader__.load({
 					label: "会话整理",
 					registrant: PANEL_ID
 				}, function () { return h(TidyPanel, { rpcCall: rpcCall, embedded: true }); });
+			});
+
+			// 设置页「工作区改名」：安全改名/移动工作区文件夹
+			ctx.slots.inject(SETTINGS_SLOT, function () {
+				return ctx.slots.register({
+					name: SETTINGS_SLOT,
+					id: "workspace-rename",
+					order: 62,
+					label: t("renameSection"),
+					registrant: "workspace-rename"
+				}, function () { return h(WorkspaceRenamePanel, { rpcCall: rpcCall }); });
 			});
 
 			// 工作区标题旁的「整理」按钮 + 右下角进度浮窗

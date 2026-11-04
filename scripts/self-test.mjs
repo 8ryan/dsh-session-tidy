@@ -787,6 +787,23 @@ async function main() {
 	check('其它会话的文件留在原处', fs.existsSync(path.join(dirWs, foreignRel)), fs.readdirSync(dirWs));
 	void foreignApply;
 
+	console.log('工作区改名预检');
+	const renameWs = path.join(TMP, 'rename-ws');
+	await write(path.join(renameWs, 'a.txt'), 'a');
+	const renameEntity = { id: 'ws-rename', title: '改名工作区', path: renameWs, sessionIds: [], mutate() { throw new Error('dry-run 不应改注册表'); } };
+	const renameRegistry = { get: (id) => id === 'ws-rename' ? renameEntity : undefined, list: () => [renameEntity] };
+	const renamePersistence = { list: async () => [], tracker: new Map() };
+	const renameCtx = {
+		get: (key) => key === 'workspaceRegistry' ? renameRegistry : key === 'sessionPersistence' ? renamePersistence : key === 'sessions' ? { get: () => undefined } : undefined,
+		workspaceRegistry: renameRegistry,
+		sessionPersistence: renamePersistence
+	};
+	const renameDry = await _internals.renameWorkspaceFolder(renameCtx, { workspaceId: 'ws-rename', newName: '改名后', dryRun: true });
+	check('改名预检返回计划', renameDry?.ok === true && renameDry.value?.dryRun === true && renameDry.value.to === path.join(TMP, '改名后'), renameDry);
+	check('改名预检不移动目录', fs.existsSync(renameWs) && !fs.existsSync(path.join(TMP, '改名后')), fs.readdirSync(TMP));
+	const renameBad = await _internals.renameWorkspaceFolder(renameCtx, { workspaceId: 'ws-rename', newName: 'a/b', dryRun: true });
+	check('改名拒绝非法文件夹名', renameBad?.ok === false && renameBad.error?.code === 'bad-request', renameBad);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
