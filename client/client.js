@@ -3450,7 +3450,7 @@ window.__ModuleLoader__.load({
 				var alive = true;
 				void (async function () {
 					try {
-						var res = await rpcCall("mover.workspaces");
+						var res = await rpcCall("tidy.workspaceList");
 						if (!alive) return;
 						if (!res || !res.ok) throw new Error((res && res.error && res.error.message) || "workspace list unavailable");
 						var list = (res.value && res.value.items) || [];
