@@ -710,6 +710,24 @@ async function main() {
 	check('目录里原有的文件不被吸走', fs.existsSync(path.join(intoWs, 'target', 'keep.md')), fs.readdirSync(intoWs));
 	check('归档夹里没有原有文件', !fs.existsSync(path.join(intoWs, intoFolder, 'target', 'keep.md')), fs.readdirSync(path.join(intoWs, intoFolder, 'target')));
 
+	console.log('cp 文件进已有目录只收该文件');
+	const cpWs = path.join(TMP, 'cp-into-ws');
+	const cpSession = 'session-cp3333-0000';
+	await write(path.join(cpWs, 'target', 'keep.md'), 'keep');
+	await write(path.join(cpWs, 'target', 'a.md'), 'copied file');
+	const cpEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '复制进目录会话' } },
+		toolCall(1, 'bash', { command: `cd "${cpWs}" && cp a.md target/` })
+	];
+	await writeSessionLog(cpSession, cpEvents);
+	const cpCtx = makeCtx({ id: 'ws-cp-into', title: '复制进目录会话', path: cpWs }, {
+		[cpSession]: { events: cpEvents, cwd: cpWs, revision: 'c1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(cpCtx, { preview: false });
+	const cpFolder = `复制进目录会话-${shortId(cpSession)}`;
+	check('复制进目录的文件进入归档夹', fs.existsSync(path.join(cpWs, cpFolder, 'target', 'a.md')), fs.readdirSync(cpWs));
+	check('复制时目录里原有文件不被吸走', fs.existsSync(path.join(cpWs, 'target', 'keep.md')), fs.readdirSync(cpWs));
+
 	console.log('会话只建空目录时清理掉');
 	const emptyWs = path.join(TMP, 'empty-ws');
 	const emptySession = 'session-empty1111-0000';
