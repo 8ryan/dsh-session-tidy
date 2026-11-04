@@ -3547,6 +3547,9 @@ window.__ModuleLoader__.load({
 		function apply(ctx) {
 			var connection = ctx.connection;
 			var rpcCall = makeRpc(connection);
+			var rawRpcCall = async function (endpoint, payload) {
+				return await connection.rpc.call(CHANNEL, endpoint, payload || {});
+			};
 
 			// 设置页左侧菜单项「会话整理」
 			ctx.slots.inject(SETTINGS_SLOT, function () {
@@ -3567,7 +3570,7 @@ window.__ModuleLoader__.load({
 					order: 62,
 					label: t("renameSection"),
 					registrant: "workspace-rename"
-				}, function () { return h(WorkspaceRenamePanel, { rpcCall: rpcCall }); });
+				}, function () { return h(WorkspaceRenamePanel, { rpcCall: rawRpcCall }); });
 			});
 
 			// 工作区标题旁的「整理」按钮 + 右下角进度浮窗
