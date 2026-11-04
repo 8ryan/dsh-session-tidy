@@ -755,6 +755,20 @@ async function main() {
 	check('根部同名目录被收干净', !fs.existsSync(path.join(dirWs, '项目')), fs.readdirSync(dirWs));
 	check('补收数量被记录', dirRow2?.adopted === 1, dirRow2);
 
+	// 其它会话已经认领的文件，即使放在同名目录里也不能被吸走
+	const foreignRel = path.join('项目', 'foreign.txt');
+	const dirManifestFile = _internals.manifestPath('ws-dir');
+	const dirManifest = JSON.parse(await fsp.readFile(dirManifestFile, 'utf8'));
+	dirManifest.sessions['session-foreign-0000'] = { title: '其它会话', links: [{ link: foreignRel, rel: foreignRel }] };
+	await write(dirManifestFile, JSON.stringify(dirManifest, null, 2));
+	await write(path.join(dirWs, foreignRel), 'other session file');
+	const foreignPreview = await _internals.runTidy(dirCtx, { preview: true });
+	const foreignRow = foreignPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dirSession);
+	check('其它会话的文件不被补收', !foreignRow?.files?.includes(foreignRel), foreignRow?.files);
+	const foreignApply = await _internals.runTidy(dirCtx, { preview: false });
+	check('其它会话的文件留在原处', fs.existsSync(path.join(dirWs, foreignRel)), fs.readdirSync(dirWs));
+	void foreignApply;
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
