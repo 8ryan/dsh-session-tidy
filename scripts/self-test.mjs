@@ -670,6 +670,26 @@ async function main() {
 	check('pip --target 的依赖文件进入归档夹', fs.existsSync(path.join(pipWs, pipFolder, pipRel)), fs.readdirSync(pipWs));
 	check('pip --target 的根部目录被清掉', !fs.existsSync(path.join(pipWs, '项目')), fs.readdirSync(pipWs));
 
+	console.log('目录被 mv 改名后仍归档');
+	const mvWs = path.join(TMP, 'mv-ws');
+	const mvSession = 'session-mv1111-0000';
+	await write(path.join(mvWs, 'old', 'a.md'), 'renamed content');
+	await fsp.rename(path.join(mvWs, 'old'), path.join(mvWs, 'new'));
+	const mvEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '改名目录会话' } },
+		toolCall(1, 'bash', { command: `cd "${mvWs}" && mv old new` })
+	];
+	await writeSessionLog(mvSession, mvEvents);
+	const mvCtx = makeCtx({ id: 'ws-mv', title: '改名目录会话', path: mvWs }, {
+		[mvSession]: { events: mvEvents, cwd: mvWs, revision: 'm1', createdAt: Date.now() - 30000 }
+	});
+	const mvResult = await _internals.runTidy(mvCtx, { preview: false });
+	const mvRow = mvResult.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === mvSession);
+	const mvFolder = `改名目录会话-${shortId(mvSession)}`;
+	check('改名后的目录文件进入归档夹', fs.existsSync(path.join(mvWs, mvFolder, 'new', 'a.md')), fs.readdirSync(mvWs));
+	check('改名后的根部目录被清掉', !fs.existsSync(path.join(mvWs, 'new')), fs.readdirSync(mvWs));
+	check('改名目录记录了移动数', mvRow?.moved >= 1, mvRow);
+
 	console.log('会话只建空目录时清理掉');
 	const emptyWs = path.join(TMP, 'empty-ws');
 	const emptySession = 'session-empty1111-0000';
