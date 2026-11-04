@@ -3409,7 +3409,7 @@ window.__ModuleLoader__.load({
 					}, "workspace-mover: client listeners");
 				}
 			}
-			return { inject: inject, apply: apply };
+			return { inject: inject, apply: apply, t: t };
 		}
 
 		function WorkspaceRenamePanel(props) {
@@ -3590,6 +3590,7 @@ window.__ModuleLoader__.load({
 		}
 
 		var mover = createMoverClient();
+		var t = mover.t;
 		inject = inject.concat(mover.inject.filter(function (key) { return inject.indexOf(key) < 0; }));
 		var applyTidy = apply;
 		apply = function (ctx) {
