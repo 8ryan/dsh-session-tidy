@@ -670,6 +670,44 @@ async function main() {
 	check('pip --target 的依赖文件进入归档夹', fs.existsSync(path.join(pipWs, pipFolder, pipRel)), fs.readdirSync(pipWs));
 	check('pip --target 的根部目录被清掉', !fs.existsSync(path.join(pipWs, '项目')), fs.readdirSync(pipWs));
 
+	console.log('pdftotext 位置参数输出也会归档');
+	const pdfWs = path.join(TMP, 'pdf-ws');
+	const pdfSession = 'session-pdf1111-0000';
+	const pdfRel = 'video_script.txt';
+	await write(path.join(pdfWs, pdfRel), 'extracted text');
+	const pdfCommand = `cd "${pdfWs}" && pdftotext -layout in.pdf video_script.txt`;
+	const pdfEvents = [
+		{ type: 'session/title', seq: 0, data: { title: 'PDF 转文本' } },
+		toolCall(1, 'bash', { command: pdfCommand })
+	];
+	await writeSessionLog(pdfSession, pdfEvents);
+	const pdfCtx = makeCtx({ id: 'ws-pdf', title: 'PDF 转文本', path: pdfWs }, {
+		[pdfSession]: { events: pdfEvents, cwd: pdfWs, revision: 'p1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(pdfCtx, { preview: false });
+	const pdfFolder = `PDF 转文本-${shortId(pdfSession)}`;
+	check('pdftotext 输出进入归档夹', fs.existsSync(path.join(pdfWs, pdfFolder, pdfRel)), fs.readdirSync(pdfWs));
+	check('pdftotext 根部残留被清掉', !fs.existsSync(path.join(pdfWs, pdfRel)), fs.readdirSync(pdfWs));
+
+	console.log('日志中绝对路径的根目录产物也会归档');
+	const refWs = path.join(TMP, 'ref-ws');
+	const refSession = 'session-ref1111-0000';
+	const refRel = 'extracted.txt';
+	const refAbs = path.join(refWs, refRel);
+	await write(refAbs, 'script output');
+	const refEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '脚本提取' } },
+		{ type: 'assistant/message', seq: 1, data: { message: { role: 'assistant', content: [{ type: 'text', text: `输出到 ${refAbs}` }] } } }
+	];
+	await writeSessionLog(refSession, refEvents);
+	const refCtx = makeCtx({ id: 'ws-ref', title: '脚本提取', path: refWs }, {
+		[refSession]: { events: refEvents, cwd: refWs, revision: 'r1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(refCtx, { preview: false });
+	const refFolder = `脚本提取-${shortId(refSession)}`;
+	check('日志引用且新建的根目录文件进入归档夹', fs.existsSync(path.join(refWs, refFolder, refRel)), fs.readdirSync(refWs));
+	check('根目录引用文件残留被清掉', !fs.existsSync(refAbs), fs.readdirSync(refWs));
+
 	console.log('目录被 mv 改名后仍归档');
 	const mvWs = path.join(TMP, 'mv-ws');
 	const mvSession = 'session-mv1111-0000';
