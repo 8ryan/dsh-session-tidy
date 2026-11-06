@@ -856,6 +856,12 @@ async function main() {
 	check('同名目录的未归档文件被补收', fs.existsSync(path.join(dirWs, dirFolder, dirExtraRel)), fs.readdirSync(path.join(dirWs, dirFolder, '项目')));
 	check('根部同名目录被收干净', !fs.existsSync(path.join(dirWs, '项目')), fs.readdirSync(dirWs));
 	check('补收数量被记录', dirRow2?.adopted === 1, dirRow2);
+	// 搬走的文件必须从清单里清掉，否则下次预览又会把它们当成待整理
+	const dirManifestAfter = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-dir'), 'utf8'));
+	check('搬走后清单不再保留该文件', !(dirManifestAfter.sessions[dirSession]?.files ?? []).includes(dirExtraRel), dirManifestAfter.sessions[dirSession]?.files);
+	const dirRecheck = await _internals.runTidy(dirCtx, { preview: true });
+	const dirRow3 = dirRecheck.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dirSession);
+	check('再次预览不再重复列出已归档文件', (dirRow3?.files ?? []).length === 0, dirRow3?.files);
 
 	// 其它会话已经认领的文件，即使放在同名目录里也不能被吸走
 	const foreignRel = path.join('项目', 'foreign.txt');
