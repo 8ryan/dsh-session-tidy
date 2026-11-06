@@ -510,6 +510,52 @@ async function main() {
 	check('清单补写了 links', Array.isArray(repairEntry.links) && repairEntry.links.some((link) => link.link === repairRel), repairEntry.links);
 	check('对账版本已记录', repairEntry.refRepairVersion === _internals.REF_REPAIR_VERSION, repairEntry.refRepairVersion);
 
+	console.log('嵌套遗留死链与失效相对链接被改写');
+	const nestedWs = path.join(TMP, 'nested-ws');
+	const nestedSession = 'session-2bbb0000-abcd';
+	const nestedTitle = '嵌套遗留';
+	const nestedFolderName = `${nestedTitle}-${shortId(nestedSession)}`;
+	const nestedLegacySeg = `${nestedTitle}__${shortId(nestedSession)}`;
+	const nestedRel = path.join('周报', '报告.xlsx');
+	const nestedArchivedPy = path.join(nestedWs, nestedFolderName, 'proj', 'tool.py');
+	const nestedArchivedXlsx = path.join(nestedWs, nestedFolderName, nestedRel);
+	await write(nestedArchivedPy, 'tool');
+	await write(nestedArchivedXlsx, 'xlsx');
+	const nestedManifestPath = _internals.manifestPath('ws-nested');
+	fs.mkdirSync(path.dirname(nestedManifestPath), { recursive: true });
+	fs.writeFileSync(nestedManifestPath, JSON.stringify({
+		version: 1,
+		workspace: { id: 'ws-nested', path: nestedWs, title: '嵌套遗留' },
+		sessions: { [nestedSession]: {
+			title: nestedTitle,
+			folder: nestedFolderName,
+			files: [],
+			ownedDirs: [],
+			filesRoot: nestedWs,
+			links: [
+				{ link: `${nestedLegacySeg}/proj/tool.py`, rel: `${nestedLegacySeg}/proj/tool.py`, root: nestedWs },
+				{ link: nestedRel, rel: nestedRel, root: nestedWs, converted: true }
+			],
+			refRepairVersion: _internals.REF_REPAIR_VERSION - 1
+		} }
+	}));
+	const nestedEvents = [
+		{ type: 'session/title', seq: 0, data: { title: nestedTitle } },
+		toolCall(1, 'write', { file_path: path.join(nestedWs, nestedFolderName, nestedLegacySeg, 'proj', 'tool.py') }),
+		{ type: 'assistant/message', seq: 2, data: { message: { role: 'assistant', content: [{ type: 'text', text: `[报告](<${nestedRel}>) 与 [快照](<${nestedRel}>)` }] } } }
+	];
+	await writeSessionLog(nestedSession, nestedEvents);
+	const nestedCtx = makeCtx({ id: 'ws-nested', title: '嵌套遗留', path: nestedWs }, {
+		[nestedSession]: { events: nestedEvents, cwd: nestedWs, revision: 'n1', createdAt: Date.now() - 60000 }
+	});
+	await _internals.runTidy(nestedCtx, { preview: false });
+	const nestedText = sessionLogText(nestedSession);
+	check('嵌套遗留死链改指归档平铺路径', nestedText.includes(nestedArchivedPy) && !nestedText.includes(nestedLegacySeg), nestedText.slice(-500));
+	check('失效相对链接改成归档绝对路径', nestedText.includes(`<${nestedArchivedXlsx}>`), nestedText.slice(-500));
+	check('相对链接旧写法不再保留', !nestedText.includes(`<${nestedRel}>`));
+	const nestedEntry = JSON.parse(fs.readFileSync(nestedManifestPath, 'utf8')).sessions[nestedSession] ?? {};
+	check('清单嵌套 rel 被修正', Array.isArray(nestedEntry.links) && nestedEntry.links.some((l) => l.link === path.join(nestedFolderName, 'proj', 'tool.py')), nestedEntry.links);
+
 	console.log('会话打开期间不改名，关闭后再整理');
 	const openWs = path.join(TMP, 'open-ws');
 	const openSession = 'session-0abc1234-0000';
