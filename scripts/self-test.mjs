@@ -772,6 +772,28 @@ async function main() {
 	const relFolder = `相对名脚本-${shortId(relSession)}`;
 	check('shell 命令提到相对文件名时认领根目录文件', fs.existsSync(path.join(relWs, relFolder, relFile)), fs.readdirSync(relWs));
 
+	console.log('工作区根部的临时缓存目录会被收进回收站');
+	const junkWs = path.join(TMP, 'junk-ws');
+	const junkSession = 'session-junk1111-0000';
+	await write(path.join(junkWs, 'report.md'), '# report');
+	await write(path.join(junkWs, '__pycache__', 'mod.cpython-312.pyc'), 'pyc');
+	await write(path.join(junkWs, '_chrome_profile', 'Default', 'Cookies'), 'cookie');
+	await write(path.join(junkWs, 'keep.txt'), 'important');
+	const junkEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '缓存清理' } },
+		toolCall(1, 'write', { file_path: 'report.md' })
+	];
+	await writeSessionLog(junkSession, junkEvents);
+	const junkCtx = makeCtx({ id: 'ws-junk', title: '缓存清理', path: junkWs }, {
+		[junkSession]: { events: junkEvents, cwd: junkWs, revision: 'j1', createdAt: Date.now() - 30000 }
+	});
+	const junkResult = await _internals.runTidy(junkCtx, { preview: false, junkCoolMs: 0 });
+	check('根部的 __pycache__ 被收走', !fs.existsSync(path.join(junkWs, '__pycache__')), fs.readdirSync(junkWs));
+	check('根部的 _chrome_profile 被收走', !fs.existsSync(path.join(junkWs, '_chrome_profile')), fs.readdirSync(junkWs));
+	check('回收站里能找回它们', fs.existsSync(path.join(TMP, 'home', '.tidy-trash')) && fs.readdirSync(path.join(TMP, 'home', '.tidy-trash')).some((d) => d.startsWith('root-junk-')), fs.readdirSync(path.join(TMP, 'home', '.tidy-trash')));
+	check('普通文件不受影响', fs.existsSync(path.join(junkWs, 'keep.txt')), fs.readdirSync(junkWs));
+	check('统计里报告收走的数量', (junkResult.value.totals.rootJunk ?? 0) >= 2, junkResult.value.totals.rootJunk);
+
 	console.log('目录被 mv 改名后仍归档');
 	const mvWs = path.join(TMP, 'mv-ws');
 	const mvSession = 'session-mv1111-0000';
