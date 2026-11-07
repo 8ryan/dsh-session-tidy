@@ -943,6 +943,34 @@ async function main() {
 	const missingList = await _internals.collectMissingWorkspaceReferences(missingCtx, ['session-9999aaaa-0000'], renameWs, renameWs);
 	check('缺失产物被预检发现', missingList.length === 1 && missingList[0].rel === 'gone.docx', missingList);
 
+	console.log('已打开的会话：默认推迟，includeOpen 时整理');
+	const deferOpenWs = path.join(TMP, 'opened-ws');
+	const deferOpenSession = 'session-open99-0000';
+	await write(path.join(deferOpenWs, 'deliver', 'a.md'), 'open session output');
+	const deferOpenEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '打开的会话' } },
+		toolCall(1, 'write', { file_path: path.join(deferOpenWs, 'deliver', 'a.md'), content: 'x' })
+	];
+	await writeSessionLog(deferOpenSession, deferOpenEvents);
+	const deferOpenCtx = makeCtx({ id: 'ws-defer-open', title: '打开的会话', path: deferOpenWs }, {
+		[deferOpenSession]: { events: deferOpenEvents, cwd: deferOpenWs, revision: 'o1', createdAt: Date.now() - 30000 }
+	}, new Set([deferOpenSession]));
+	const deferOpenSkip = await _internals.runTidy(deferOpenCtx, { preview: false });
+	const deferOpenSkipRow = deferOpenSkip.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
+	check('打开中的会话默认被推迟', deferOpenSkipRow?.status === 'skipped' && deferOpenSkipRow?.open === true, deferOpenSkipRow);
+	check('推迟时文件留在原位', fs.existsSync(path.join(deferOpenWs, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
+	const deferOpenForce = await _internals.runTidy(deferOpenCtx, { preview: false, includeOpen: true });
+	const deferOpenForceRow = deferOpenForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
+	const deferOpenFolder = `打开的会话-${shortId(deferOpenSession)}`;
+	check('includeOpen 时归档打开中的会话', fs.existsSync(path.join(deferOpenWs, deferOpenFolder, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
+	check('includeOpen 时记录了移动数', deferOpenForceRow?.moved >= 1, deferOpenForceRow);
+	const deferRunningCtx = makeCtx({ id: 'ws-defer-run', title: '运行中会话', path: deferOpenWs }, {
+		[deferOpenSession]: { events: deferOpenEvents, cwd: deferOpenWs, revision: 'o1', createdAt: Date.now() - 30000, running: true }
+	});
+	const deferRunningForce = await _internals.runTidy(deferRunningCtx, { preview: false, includeOpen: true });
+	const deferRunningForceRow = deferRunningForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
+	check('正在运行的会话即使 includeOpen 也推迟', deferRunningForceRow?.status === 'skipped' && deferRunningForceRow?.running === true, deferRunningForceRow);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
