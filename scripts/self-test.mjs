@@ -754,6 +754,24 @@ async function main() {
 	check('日志引用且新建的根目录文件进入归档夹', fs.existsSync(path.join(refWs, refFolder, refRel)), fs.readdirSync(refWs));
 	check('根目录引用文件残留被清掉', !fs.existsSync(refAbs), fs.readdirSync(refWs));
 
+	console.log('shell 命令里只出现相对文件名也会归档');
+	const relWs = path.join(TMP, 'relname-ws');
+	const relSession = 'session-rel1111-0000';
+	const relFile = '练习卷.html';
+	const relPath = path.join(relWs, relFile);
+	await write(relPath, '<html>worksheet</html>');
+	const relEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '相对名脚本' } },
+		toolCall(1, 'bash', { command: `cd "${relWs}" && python3 - <<'PY'\ns = open('${relFile}', encoding='utf-8').read()\nopen('${relFile}', 'w', encoding='utf-8').write(s)\nPY` })
+	];
+	await writeSessionLog(relSession, relEvents);
+	const relCtx = makeCtx({ id: 'ws-rel', title: '相对名脚本', path: relWs }, {
+		[relSession]: { events: relEvents, cwd: relWs, revision: 'x1', createdAt: Date.now() - 30000 }
+	});
+	await _internals.runTidy(relCtx, { preview: false });
+	const relFolder = `相对名脚本-${shortId(relSession)}`;
+	check('shell 命令提到相对文件名时认领根目录文件', fs.existsSync(path.join(relWs, relFolder, relFile)), fs.readdirSync(relWs));
+
 	console.log('目录被 mv 改名后仍归档');
 	const mvWs = path.join(TMP, 'mv-ws');
 	const mvSession = 'session-mv1111-0000';
