@@ -971,6 +971,38 @@ async function main() {
 	const deferRunningForceRow = deferRunningForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
 	check('正在运行的会话即使 includeOpen 也推迟', deferRunningForceRow?.status === 'skipped' && deferRunningForceRow?.running === true, deferRunningForceRow);
 
+	console.log('遗留项目目录归位');
+	const strayWs = path.join(TMP, 'stray-ws');
+	const straySession = 'session-9f9f0000-1111';
+	const strayDirName = '1109 指标三级映射';
+	const strayFile = path.join(strayDirName, 'build', 'make.py');
+	const strayOut = path.join(strayDirName, '指标映射表.xlsx');
+	const strayJunk = path.join(strayDirName, '.dsh-office.ABCdef', 'r01', 'page-0001.png');
+	await write(path.join(strayWs, strayFile), 'print(1)');
+	await write(path.join(strayWs, strayOut), 'xlsx');
+	await write(path.join(strayWs, strayJunk), 'png');
+	const strayEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '指标三级映射' } },
+		{ type: 'message', seq: 1, data: { role: 'user', content: [{ type: 'text', text: `处理 ${path.join(strayWs, strayDirName)} 里的指标` }] } },
+		toolCall(2, 'bash', { command: `cd "${path.join(strayWs, strayDirName)}" && python3 build/make.py` })
+	];
+	await writeSessionLog(straySession, strayEvents);
+	const strayCtx = makeCtx({ id: 'ws-stray', title: '遗留目录', path: strayWs }, {
+		[straySession]: { events: strayEvents, cwd: strayWs, revision: 's1', createdAt: Date.now() - 120000 }
+	});
+	const strayFolder = `指标三级映射-${shortId(straySession)}`;
+	const strayPreview = await _internals.runTidy(strayCtx, { preview: true });
+	const strayRow = strayPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === straySession);
+	check('preview 认领遗留项目目录', strayRow?.files?.includes(strayFile) && strayRow?.files?.includes(strayOut), strayRow?.files);
+	const strayApply = await _internals.runTidy(strayCtx, { preview: false });
+	const strayRow2 = strayApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === straySession);
+	check('遗留目录被搬进归档夹', fs.existsSync(path.join(strayWs, strayFolder, strayFile)) && fs.existsSync(path.join(strayWs, strayFolder, strayOut)), fs.readdirSync(strayWs));
+	check('根部遗留目录被收干净', !fs.existsSync(path.join(strayWs, strayDirName)), fs.readdirSync(strayWs));
+	check('渲染临时目录不归档并被清掉', !fs.existsSync(path.join(strayWs, strayFolder, '.dsh-office.ABCdef')), fs.readdirSync(path.join(strayWs, strayFolder)));
+	const strayManifest = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-stray'), 'utf8'));
+	check('遗留目录归属被记进清单', strayManifest.dirClaims?.[strayDirName] === straySession, strayManifest.dirClaims);
+	check('搬走后归档夹名符合会话标题-id', fs.existsSync(path.join(strayWs, strayFolder)) && strayRow2?.folder === strayFolder, strayRow2?.folder);
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
