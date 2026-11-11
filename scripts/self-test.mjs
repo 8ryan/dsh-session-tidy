@@ -947,6 +947,20 @@ async function main() {
 	check('其它会话的文件留在原处', fs.existsSync(path.join(dirWs, foreignRel)), fs.readdirSync(dirWs));
 	void foreignApply;
 
+	// 压缩包解出的文件带着包内旧时间戳（如 1980-01-01）；父目录在会话期间被写入过，
+	// 就必须按会话产物补收，否则同名目录永远收不干净。
+	const zipRel = path.join('项目', 'tmpl', 'ppt', '[Content_Types].xml');
+	await write(path.join(dirWs, zipRel), '<Types/>');
+	const zipParentRel = path.join('项目', 'tmpl', 'ppt');
+	const oldStamp = new Date('1980-01-01T00:00:00Z');
+	fs.utimesSync(path.join(dirWs, zipRel), oldStamp, oldStamp);
+	const zipPreview = await _internals.runTidy(dirCtx, { preview: true });
+	const zipRow = zipPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dirSession);
+	check('包内旧时间戳的解包文件被列出（父目录是会话产物）', zipRow?.files?.includes(zipRel), zipRow?.files);
+	await _internals.runTidy(dirCtx, { preview: false });
+	check('包内旧时间戳的解包文件被补收', fs.existsSync(path.join(dirWs, dirFolder, zipRel)), fs.readdirSync(path.join(dirWs, dirFolder, zipParentRel)));
+	check('根部解包目录被收干净', !fs.existsSync(path.join(dirWs, '项目', 'tmpl')), fs.readdirSync(path.join(dirWs, '项目')));
+
 	console.log('工作区改名预检');
 	const renameWs = path.join(TMP, 'rename-ws');
 	await write(path.join(renameWs, 'a.txt'), 'a');
