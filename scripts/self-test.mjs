@@ -794,6 +794,36 @@ async function main() {
 	check('普通文件不受影响', fs.existsSync(path.join(junkWs, 'keep.txt')), fs.readdirSync(junkWs));
 	check('统计里报告收走的数量', (junkResult.value.totals.rootJunk ?? 0) >= 2, junkResult.value.totals.rootJunk);
 
+	console.log('Office 工具的无主解包/渲染/抽图临时目录收进回收站');
+	const officeWs = path.join(TMP, 'office-temp-ws');
+	const officeSession = 'session-offi1111-0000';
+	await write(path.join(officeWs, 'tpl_unpack', '[Content_Types].xml'), '<?xml version="1.0"?><Types/>');
+	await write(path.join(officeWs, 'tpl_unpack', '_rels', '.rels'), '<Relationships/>');
+	await write(path.join(officeWs, 'tpl_unpack', 'ppt', 'slides', 'slide1.xml'), '<slide/>');
+	await write(path.join(officeWs, 'tpl_render', 'manifest.json'), JSON.stringify({ schemaVersion: 1, rasterEngine: 'libreoffice', inputPath: '/somewhere/模板.pptx', sourceSha256: 'abc', images: [] }));
+	await write(path.join(officeWs, 'tpl_render', 'page-0001.png'), 'png');
+	await write(path.join(officeWs, 'logo_check', 'image5.png'), 'png');
+	await write(path.join(officeWs, 'logo_check', 'image9.png'), 'png');
+	await write(path.join(officeWs, 'not_temp', 'manifest.json'), JSON.stringify({ name: 'real-project', version: '1.0' }));
+	await write(path.join(officeWs, 'not_temp', 'main.py'), 'print(1)');
+	await write(path.join(officeWs, 'mixed_media', 'image1.png'), 'png');
+	await write(path.join(officeWs, 'mixed_media', 'README.md'), 'keep me');
+	const officeEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '模板检查' } },
+		toolCall(1, 'write', { file_path: 'notes.md' })
+	];
+	await writeSessionLog(officeSession, officeEvents);
+	const officeCtx = makeCtx({ id: 'ws-office', title: '模板检查', path: officeWs }, {
+		[officeSession]: { events: officeEvents, cwd: officeWs, revision: 'o1', createdAt: Date.now() - 30000 }
+	});
+	const officeResult = await _internals.runTidy(officeCtx, { preview: false, junkCoolMs: 0 });
+	check('OOXML 解包目录被收走', !fs.existsSync(path.join(officeWs, 'tpl_unpack')), fs.readdirSync(officeWs));
+	check('渲染输出目录被收走', !fs.existsSync(path.join(officeWs, 'tpl_render')), fs.readdirSync(officeWs));
+	check('媒体抽图目录被收走', !fs.existsSync(path.join(officeWs, 'logo_check')), fs.readdirSync(officeWs));
+	check('普通项目目录（manifest 无渲染特征）不动', fs.existsSync(path.join(officeWs, 'not_temp', 'main.py')), fs.readdirSync(officeWs));
+	check('混有说明文件的图片目录不动', fs.existsSync(path.join(officeWs, 'mixed_media', 'README.md')), fs.readdirSync(officeWs));
+	check('统计计入这三类临时目录', (officeResult.value.totals.rootJunk ?? 0) >= 3, officeResult.value.totals.rootJunk);
+
 	console.log('目录被 mv 改名后仍归档');
 	const mvWs = path.join(TMP, 'mv-ws');
 	const mvSession = 'session-mv1111-0000';
