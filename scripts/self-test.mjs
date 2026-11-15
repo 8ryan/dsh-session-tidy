@@ -1015,6 +1015,26 @@ async function main() {
 	const deferRunningForceRow = deferRunningForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
 	check('正在运行的会话即使 includeOpen 也推迟', deferRunningForceRow?.status === 'skipped' && deferRunningForceRow?.running === true, deferRunningForceRow);
 
+	console.log('宿主内存里还留着、但已闲置的会话不再被当成打开');
+	const idleWs = path.join(TMP, 'idle-open-ws');
+	const idleSession = 'session-idle11-0000';
+	await write(path.join(idleWs, 'out', 'b.md'), 'idle session output');
+	const idleEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '闲置的会话' } },
+		toolCall(1, 'write', { file_path: path.join(idleWs, 'out', 'b.md'), content: 'x' })
+	];
+	await writeSessionLog(idleSession, idleEvents);
+	const idleLog = path.join(process.env.DSH_HOME, 'sessions', '--proj-test--', idleSession, 'session.v4.jsonl.zstd');
+	const idleOld = new Date(Date.now() - 30 * 60 * 1000);
+	fs.utimesSync(idleLog, idleOld, idleOld);
+	const idleCtx = makeCtx({ id: 'ws-idle-open', title: '闲置仍算打开', path: idleWs }, {
+		[idleSession]: { events: idleEvents, cwd: idleWs, revision: 'i1', createdAt: Date.now() - 3600000 }
+	}, new Set([idleSession]));
+	const idleRun = await _internals.runTidy(idleCtx, { preview: false });
+	const idleRow = idleRun.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === idleSession);
+	check('宿主内存里有会话但已闲置：不再当成打开', idleRow?.open === false, idleRow);
+	check('闲置会话的文件照常归档', fs.existsSync(path.join(idleWs, `闲置的会话-${shortId(idleSession)}`, 'out', 'b.md')), fs.readdirSync(idleWs));
+
 	console.log('遗留项目目录归位');
 	const strayWs = path.join(TMP, 'stray-ws');
 	const straySession = 'session-9f9f0000-1111';

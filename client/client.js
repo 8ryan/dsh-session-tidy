@@ -664,8 +664,8 @@ window.__ModuleLoader__.load({
 			var offerDeferred = function (deferred) {
 				var canForce = deferred.some(function (item) { return !item.running; });
 				var names = deferred.slice(0, 3).map(function (item) { return item.title; }).join("、");
-				var text = "还有 " + deferred.length + " 个会话" + (canForce ? "仍打开" : "正在运行") + "，本次已跳过：" + names + (deferred.length > 3 ? " 等" : "");
-				if (canForce) text += "。现在可以强制整理（会连带它们），关闭标签页后也会自动跟随。";
+				var text = "还有 " + deferred.length + " 个会话" + (canForce ? "最近仍在活动（多半还开着标签页）" : "正在运行") + "，本次已跳过：" + names + (deferred.length > 3 ? " 等" : "");
+				if (canForce) text += "。现在可以强制整理（会连带它们），闲置几分钟后也会自动跟随。";
 				else text += "。等它跑完再点一次整理。";
 				setMsg(text);
 				setCounts([deferred.length + " 个未整理"]);
@@ -700,7 +700,7 @@ window.__ModuleLoader__.load({
 					});
 					setBar(100);
 					var line = "整理完成：移动 " + (totals.moved || 0) + " 个文件 · 改名 " + (totals.renamed || 0) + " · 跨区搬迁 " + (totals.migrated || 0) + " · 路径更新 " + (totals.rewritten || 0) + " · 跳过进行中 " + (totals.running || 0);
-					if (deferred.length > 0) line += "；" + deferred.length + " 个会话仍打开或运行中，未整理";
+					if (deferred.length > 0) line += "；" + deferred.length + " 个会话最近仍在活动或运行中，未整理";
 					setMsg(line);
 					return call("tidy.archived", {});
 				}).then(function (data) {
@@ -714,7 +714,7 @@ window.__ModuleLoader__.load({
 						finish("没有需要清理的归档会话。浮窗即将关闭");
 						return;
 					}
-					setMsg("发现 " + list.length + " 个已归档会话，共占 " + formatBytes(bytes) + "，要删除它们吗？" + (deferred.length > 0 ? "（另有 " + deferred.length + " 个会话仍打开，未整理）" : ""));
+					setMsg("发现 " + list.length + " 个已归档会话，共占 " + formatBytes(bytes) + "，要删除它们吗？" + (deferred.length > 0 ? "（另有 " + deferred.length + " 个会话最近仍在活动，未整理）" : ""));
 					setCounts([list.length + " 个会话", formatBytes(bytes)]);
 					var actions = [
 						{ label: "跳过", tone: "", onClick: function () { if (deferred.length > 0) offerDeferred(deferred); else finish("已跳过清理。浮窗即将关闭"); } },
