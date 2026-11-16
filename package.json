@@ -1,6 +1,6 @@
 {
 	"name": "dsh-session-tidy",
-	"version": "0.9.13",
+	"version": "0.9.14",
 	"description": "一个插件做两件事：① 一键把各会话写出的临时/输出文件整理进「会话名-8位会话ID」文件夹（真实移动 + 会话日志改写）；② 并入 workspace mover：跨工作区拖拽/批量迁移会话、工作区搬家向导、孤儿会话救援。",
 	"type": "module",
 	"main": "lib/index.js",

@@ -556,7 +556,7 @@ async function main() {
 	const nestedEntry = JSON.parse(fs.readFileSync(nestedManifestPath, 'utf8')).sessions[nestedSession] ?? {};
 	check('清单嵌套 rel 被修正', Array.isArray(nestedEntry.links) && nestedEntry.links.some((l) => l.link === path.join(nestedFolderName, 'proj', 'tool.py')), nestedEntry.links);
 
-	console.log('会话打开期间不改名，关闭后再整理');
+	console.log('标签页打开但未运行：改名与整理照常进行');
 	const openWs = path.join(TMP, 'open-ws');
 	const openSession = 'session-0abc1234-0000';
 	const openTitle = '原名称';
@@ -572,15 +572,11 @@ async function main() {
 	const openCtx = makeCtx({ id: 'ws-open', title: '打开态', path: openWs }, {
 		[openSession]: { events: openEvents, cwd: openWs, revision: 'o1', createdAt: Date.now() - 60000 }
 	}, openSet);
-	const deferred = await _internals.renameSessionArchive(openCtx, openSession, '新名称');
+	const openRenamed = await _internals.renameSessionArchive(openCtx, openSession, '新名称');
 	const openNewFolder = `新名称-${shortId(openSession)}`;
-	check('打开时改名被推迟', deferred === false, deferred);
-	check('打开时归档夹仍是旧名', fs.existsSync(path.join(openWs, openFolder)) && !fs.existsSync(path.join(openWs, openNewFolder)), fs.readdirSync(openWs));
-	check('打开时日志未被改写', sessionLogText(openSession).includes(path.join(openWs, openFolder, openRel)));
-	openSet.clear();
-	await _internals.runTidy(openCtx, { preview: false });
-	check('关闭后归档夹改名', fs.existsSync(path.join(openWs, openNewFolder)) && !fs.existsSync(path.join(openWs, openFolder)), fs.readdirSync(openWs));
-	check('关闭后日志指向新归档夹', sessionLogText(openSession).includes(path.join(openWs, openNewFolder, openRel)), sessionLogText(openSession).slice(-200));
+	check('打开状态下命名立即生效', openRenamed === true, openRenamed);
+	check('归档夹已改名', fs.existsSync(path.join(openWs, openNewFolder)) && !fs.existsSync(path.join(openWs, openFolder)), fs.readdirSync(openWs));
+	check('日志指向新归档夹', sessionLogText(openSession).includes(path.join(openWs, openNewFolder, openRel)), sessionLogText(openSession).slice(-200));
 
 	console.log('子会话写出的文件归入父会话归档夹');
 	const childWs = path.join(TMP, 'child-ws');
@@ -987,7 +983,7 @@ async function main() {
 	const missingList = await _internals.collectMissingWorkspaceReferences(missingCtx, ['session-9999aaaa-0000'], renameWs, renameWs);
 	check('缺失产物被预检发现', missingList.length === 1 && missingList[0].rel === 'gone.docx', missingList);
 
-	console.log('已打开的会话：默认推迟，includeOpen 时整理');
+	console.log('空闲的打开会话照常整理；运行中的会话推迟');
 	const deferOpenWs = path.join(TMP, 'opened-ws');
 	const deferOpenSession = 'session-open99-0000';
 	await write(path.join(deferOpenWs, 'deliver', 'a.md'), 'open session output');
@@ -996,44 +992,21 @@ async function main() {
 		toolCall(1, 'write', { file_path: path.join(deferOpenWs, 'deliver', 'a.md'), content: 'x' })
 	];
 	await writeSessionLog(deferOpenSession, deferOpenEvents);
+	const deferRunningCtx = makeCtx({ id: 'ws-defer-run', title: '运行中会话', path: deferOpenWs }, {
+		[deferOpenSession]: { events: deferOpenEvents, cwd: deferOpenWs, revision: 'o1', createdAt: Date.now() - 30000, running: true }
+	}, new Set([deferOpenSession]));
+	const deferRunning = await _internals.runTidy(deferRunningCtx, { preview: false });
+	const deferRunningRow = deferRunning.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
+	check('运行中的会话被推迟', deferRunningRow?.status === 'skipped' && deferRunningRow?.running === true, deferRunningRow);
+	check('推迟时文件留在原位', fs.existsSync(path.join(deferOpenWs, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
 	const deferOpenCtx = makeCtx({ id: 'ws-defer-open', title: '打开的会话', path: deferOpenWs }, {
 		[deferOpenSession]: { events: deferOpenEvents, cwd: deferOpenWs, revision: 'o1', createdAt: Date.now() - 30000 }
 	}, new Set([deferOpenSession]));
-	const deferOpenSkip = await _internals.runTidy(deferOpenCtx, { preview: false });
-	const deferOpenSkipRow = deferOpenSkip.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
-	check('打开中的会话默认被推迟', deferOpenSkipRow?.status === 'skipped' && deferOpenSkipRow?.open === true, deferOpenSkipRow);
-	check('推迟时文件留在原位', fs.existsSync(path.join(deferOpenWs, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
-	const deferOpenForce = await _internals.runTidy(deferOpenCtx, { preview: false, includeOpen: true });
-	const deferOpenForceRow = deferOpenForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
+	const deferOpen = await _internals.runTidy(deferOpenCtx, { preview: false });
+	const deferOpenRow = deferOpen.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
 	const deferOpenFolder = `打开的会话-${shortId(deferOpenSession)}`;
-	check('includeOpen 时归档打开中的会话', fs.existsSync(path.join(deferOpenWs, deferOpenFolder, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
-	check('includeOpen 时记录了移动数', deferOpenForceRow?.moved >= 1, deferOpenForceRow);
-	const deferRunningCtx = makeCtx({ id: 'ws-defer-run', title: '运行中会话', path: deferOpenWs }, {
-		[deferOpenSession]: { events: deferOpenEvents, cwd: deferOpenWs, revision: 'o1', createdAt: Date.now() - 30000, running: true }
-	});
-	const deferRunningForce = await _internals.runTidy(deferRunningCtx, { preview: false, includeOpen: true });
-	const deferRunningForceRow = deferRunningForce.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === deferOpenSession);
-	check('正在运行的会话即使 includeOpen 也推迟', deferRunningForceRow?.status === 'skipped' && deferRunningForceRow?.running === true, deferRunningForceRow);
-
-	console.log('宿主内存里还留着、但已闲置的会话不再被当成打开');
-	const idleWs = path.join(TMP, 'idle-open-ws');
-	const idleSession = 'session-idle11-0000';
-	await write(path.join(idleWs, 'out', 'b.md'), 'idle session output');
-	const idleEvents = [
-		{ type: 'session/title', seq: 0, data: { title: '闲置的会话' } },
-		toolCall(1, 'write', { file_path: path.join(idleWs, 'out', 'b.md'), content: 'x' })
-	];
-	await writeSessionLog(idleSession, idleEvents);
-	const idleLog = path.join(process.env.DSH_HOME, 'sessions', '--proj-test--', idleSession, 'session.v4.jsonl.zstd');
-	const idleOld = new Date(Date.now() - 30 * 60 * 1000);
-	fs.utimesSync(idleLog, idleOld, idleOld);
-	const idleCtx = makeCtx({ id: 'ws-idle-open', title: '闲置仍算打开', path: idleWs }, {
-		[idleSession]: { events: idleEvents, cwd: idleWs, revision: 'i1', createdAt: Date.now() - 3600000 }
-	}, new Set([idleSession]));
-	const idleRun = await _internals.runTidy(idleCtx, { preview: false });
-	const idleRow = idleRun.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === idleSession);
-	check('宿主内存里有会话但已闲置：不再当成打开', idleRow?.open === false, idleRow);
-	check('闲置会话的文件照常归档', fs.existsSync(path.join(idleWs, `闲置的会话-${shortId(idleSession)}`, 'out', 'b.md')), fs.readdirSync(idleWs));
+	check('空闲的打开会话照常归档', fs.existsSync(path.join(deferOpenWs, deferOpenFolder, 'deliver', 'a.md')), fs.readdirSync(deferOpenWs));
+	check('空闲整理记录了移动数', deferOpenRow?.moved >= 1, deferOpenRow);
 
 	console.log('遗留项目目录归位');
 	const strayWs = path.join(TMP, 'stray-ws');
