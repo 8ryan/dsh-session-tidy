@@ -556,6 +556,47 @@ async function main() {
 	const nestedEntry = JSON.parse(fs.readFileSync(nestedManifestPath, 'utf8')).sessions[nestedSession] ?? {};
 	check('清单嵌套 rel 被修正', Array.isArray(nestedEntry.links) && nestedEntry.links.some((l) => l.link === path.join(nestedFolderName, 'proj', 'tool.py')), nestedEntry.links);
 
+	console.log('会话搬到新工作区后，日志里旧工作区的路径也会改指');
+	const crossOldWs = path.join(TMP, 'cross-old');
+	const crossNewWs = path.join(TMP, 'cross-new');
+	const crossSession = 'session-c0c00000-0000';
+	const crossTitle = '跨区归档';
+	const crossFolderName = `${crossTitle}-${shortId(crossSession)}`;
+	const crossRel = '示例项目外部宣讲_6页.pptx';
+	const crossArchived = path.join(crossNewWs, crossFolderName, crossRel);
+	const crossOldPath = path.join(crossOldWs, crossRel);
+	await write(crossArchived, 'pptx');
+	const crossManifestPath = _internals.manifestPath('ws-cross-new');
+	fs.mkdirSync(path.dirname(crossManifestPath), { recursive: true });
+	fs.writeFileSync(crossManifestPath, JSON.stringify({
+		version: 1,
+		workspace: { id: 'ws-cross-new', path: crossNewWs, title: '跨区归档新' },
+		sessions: { [crossSession]: {
+			title: crossTitle,
+			folder: crossFolderName,
+			files: [],
+			ownedDirs: [],
+			filesRoot: crossNewWs,
+			links: [],
+			refRepairVersion: _internals.REF_REPAIR_VERSION - 1
+		} }
+	}));
+	const crossEvents = [
+		{ type: 'session/title', seq: 0, data: { title: crossTitle } },
+		{ type: 'deliverables/presented', seq: 1, data: { files: [{ path: crossOldPath, description: '旧工作区的产物' }] } }
+	];
+	await writeSessionLog(crossSession, crossEvents);
+	const crossCtx = makeCtx([
+		{ id: 'ws-cross-old', title: '旧工作区', path: crossOldWs, sessionIds: [] },
+		{ id: 'ws-cross-new', title: '跨区归档新', path: crossNewWs, sessionIds: [crossSession] }
+	], {
+		[crossSession]: { events: crossEvents, cwd: crossNewWs, revision: 'c1', createdAt: Date.now() - 60000 }
+	});
+	await _internals.runTidy(crossCtx, { preview: false });
+	const crossText = sessionLogText(crossSession);
+	check('旧工作区的死链改指新归档位置', crossText.includes(crossArchived), crossText.slice(-400));
+	check('日志里不再保留旧工作区路径', !crossText.includes(crossOldPath), crossText.slice(-400));
+
 	console.log('标签页打开但未运行：改名与整理照常进行');
 	const openWs = path.join(TMP, 'open-ws');
 	const openSession = 'session-0abc1234-0000';
