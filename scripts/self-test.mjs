@@ -1081,6 +1081,66 @@ async function main() {
 	check('遗留目录归属被记进清单', strayManifest.dirClaims?.[strayDirName] === straySession, strayManifest.dirClaims);
 	check('搬走后归档夹名符合会话标题-id', fs.existsSync(path.join(strayWs, strayFolder)) && strayRow2?.folder === strayFolder, strayRow2?.folder);
 
+	console.log('孤儿（父会话已删除）子会话的产物归档');
+	const orphanWs = path.join(TMP, 'orphan-ws');
+	const orphanRoot = 'session-0rr0r000-0000';
+	const orphanA = 'aaaa1111-0000-0000-0000-000000000001';
+	const orphanB = 'bbbb2222-0000-0000-0000-000000000002';
+	await write(path.join(orphanWs, 'review', 'README.md'), 'readme');
+	await write(path.join(orphanWs, 'review', 'findings-meta.md'), 'meta');
+	await write(path.join(orphanWs, 'review', 'findings-flow.md'), 'flow');
+	await write(path.join(orphanWs, 'review', '审查结论.md'), 'parent output');
+	const orphanAEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '京东脚本元数据安全审查' } },
+		toolCall(1, 'write', { file_path: 'review/README.md', content: 'x' }),
+		toolCall(2, 'write', { file_path: 'review/findings-meta.md', content: 'x' })
+	];
+	const orphanBEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '京东评价脚本状态机审查' } },
+		toolCall(1, 'write', { file_path: 'review/findings-flow.md', content: 'x' })
+	];
+	await writeSessionLog(orphanA, orphanAEvents);
+	await writeSessionLog(orphanB, orphanBEvents);
+	const orphanCreated = Date.now() - 300000;
+	const orphanCtx = makeCtx({ id: 'ws-orphan', title: '孤儿会话', path: orphanWs }, {
+		[orphanA]: { events: orphanAEvents, cwd: orphanWs, revision: 'a1', createdAt: orphanCreated, parentSession: orphanRoot, origin: 'subagent', delegationDepth: 1 },
+		[orphanB]: { events: orphanBEvents, cwd: orphanWs, revision: 'b1', createdAt: orphanCreated + 60000, parentSession: orphanRoot, origin: 'subagent', delegationDepth: 1 }
+	});
+	const orphanFolder = `京东脚本元数据安全审查-${shortId(orphanRoot)}`;
+	const orphanPreview = await _internals.runTidy(orphanCtx, { preview: true });
+	const orphanPreviewRow = orphanPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === orphanRoot);
+	check('孤儿组预览列出全部目录产物', orphanPreviewRow?.files?.length === 4 && orphanPreviewRow?.files?.includes(`review${path.sep}审查结论.md`), orphanPreviewRow?.files);
+	const orphanApply = await _internals.runTidy(orphanCtx, { preview: false });
+	const orphanRow = orphanApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === orphanRoot);
+	check('孤儿组产物进入归档夹', fs.existsSync(path.join(orphanWs, orphanFolder, 'review', 'README.md')) && fs.existsSync(path.join(orphanWs, orphanFolder, 'review', '审查结论.md')), fs.readdirSync(orphanWs));
+	check('根部遗留 review 目录被收干净', !fs.existsSync(path.join(orphanWs, 'review')), fs.readdirSync(orphanWs));
+	check('归档夹名用最早子会话标题+根会话 id', orphanRow?.folder === orphanFolder && fs.existsSync(path.join(orphanWs, orphanFolder)), orphanRow?.folder);
+	const orphanManifest = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-orphan'), 'utf8'));
+	check('清单记下孤儿成员', Array.isArray(orphanManifest.sessions?.[orphanRoot]?.orphanMembers) && orphanManifest.sessions[orphanRoot].orphanMembers.length === 2, orphanManifest.sessions?.[orphanRoot]);
+	const orphanLog = sessionLogText(orphanA);
+	check('子会话日志路径被改写到归档夹', orphanLog.includes(orphanFolder) && !orphanLog.includes(`"${path.join(orphanWs, 'review', 'README.md')}"`), orphanLog.slice(0, 200));
+
+	console.log('脚本写出的根目录文件归档');
+	const scriptWs = path.join(TMP, 'script-ws');
+	const scriptSession = 'session-script-0000';
+	await write(path.join(scriptWs, 'wps-e2e-result.json'), '{"ok":true}');
+	const scriptEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '连接WPS在线文档MCP实现输出' } },
+		toolCall(1, 'write', { file_path: '/tmp/wps-e2e.mjs', content: "fs.writeFileSync(path.join(process.cwd(), 'wps-e2e-result.json'), '{}');\n" }),
+		toolCall(2, 'bash', { command: 'node /tmp/wps-e2e.mjs' })
+	];
+	await writeSessionLog(scriptSession, scriptEvents);
+	const scriptCtx = makeCtx({ id: 'ws-script', title: '脚本产物', path: scriptWs }, {
+		[scriptSession]: { events: scriptEvents, cwd: scriptWs, revision: 'w1', createdAt: Date.now() - 60000 }
+	});
+	const scriptFolder = `连接WPS在线文档MCP实现输出-${shortId(scriptSession)}`;
+	const scriptPreview = await _internals.runTidy(scriptCtx, { preview: true });
+	const scriptPreviewRow = scriptPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === scriptSession);
+	check('脚本内容里的相对文件名被认领', scriptPreviewRow?.files?.includes('wps-e2e-result.json'), scriptPreviewRow?.files);
+	const scriptApply = await _internals.runTidy(scriptCtx, { preview: false });
+	check('脚本写出的根文件被归档', fs.existsSync(path.join(scriptWs, scriptFolder, 'wps-e2e-result.json')), fs.readdirSync(scriptWs));
+	check('根部散文件被收走', !fs.existsSync(path.join(scriptWs, 'wps-e2e-result.json')), fs.readdirSync(scriptWs));
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
