@@ -1141,6 +1141,31 @@ async function main() {
 	check('脚本写出的根文件被归档', fs.existsSync(path.join(scriptWs, scriptFolder, 'wps-e2e-result.json')), fs.readdirSync(scriptWs));
 	check('根部散文件被收走', !fs.existsSync(path.join(scriptWs, 'wps-e2e-result.json')), fs.readdirSync(scriptWs));
 
+	console.log('日期后缀的项目目录不被当成归档夹');
+	const dateWs = path.join(TMP, 'date-ws');
+	const dateSession = 'session-ea97c1db-0000';
+	const dateDirName = '项目评分表-20261125';
+	const dateScript = path.join(dateDirName, 'build_scores.py');
+	const dateXlsx = path.join(dateDirName, '示例项目 评分标准.xlsx');
+	await write(path.join(dateWs, dateScript), 'print(1)');
+	await write(path.join(dateWs, dateXlsx), 'xlsx');
+	const dateEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '项目评分表整理' } },
+		toolCall(1, 'write', { file_path: path.join(dateWs, dateScript), content: 'print(1)' }),
+		toolCall(2, 'bash', { command: `cd "${path.join(dateWs, dateDirName)}" && python3 build_scores.py` })
+	];
+	await writeSessionLog(dateSession, dateEvents);
+	const dateCtx = makeCtx({ id: 'ws-date', title: '日期后缀', path: dateWs }, {
+		[dateSession]: { events: dateEvents, cwd: dateWs, revision: 'd1', createdAt: Date.now() - 120000 }
+	});
+	const dateFolder = `项目评分表整理-${shortId(dateSession)}`;
+	const datePreview = await _internals.runTidy(dateCtx, { preview: true });
+	const dateRow = datePreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === dateSession);
+	check('日期后缀目录不再被当成归档夹', dateRow?.files?.includes(dateScript), dateRow?.files);
+	const dateApply = await _internals.runTidy(dateCtx, { preview: false });
+	check('日期后缀目录被搬进会话归档夹', fs.existsSync(path.join(dateWs, dateFolder, dateScript)) && fs.existsSync(path.join(dateWs, dateFolder, dateXlsx)), fs.readdirSync(dateWs));
+	check('根部日期后缀目录被收干净', !fs.existsSync(path.join(dateWs, dateDirName)), fs.readdirSync(dateWs));
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
