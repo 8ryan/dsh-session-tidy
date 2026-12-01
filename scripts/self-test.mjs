@@ -1081,6 +1081,30 @@ async function main() {
 	check('遗留目录归属被记进清单', strayManifest.dirClaims?.[strayDirName] === straySession, strayManifest.dirClaims);
 	check('搬走后归档夹名符合会话标题-id', fs.existsSync(path.join(strayWs, strayFolder)) && strayRow2?.folder === strayFolder, strayRow2?.folder);
 
+	console.log('长会话末尾创建的目录也能被认领');
+	// 长会话的事件文本可以到十几 MB，文本收集有上限；顺序收会把「末尾才 mkdir 的目录」整段丢掉
+	const longWs = path.join(TMP, 'long-ws');
+	const longSession = 'session-10n60000-2222';
+	const longDirName = 'tmp-heic';
+	const longFile = path.join(longDirName, 'IMG_0001.jpg');
+	await write(path.join(longWs, longFile), 'jpg');
+	const filler = 'x'.repeat(900000);
+	const longEvents = [{ type: 'session/title', seq: 0, data: { title: '长会话与临时目录' } }];
+	for (let index = 1; index <= 6; index += 1) {
+		longEvents.push({ type: 'message', seq: index, time: Date.now() - 600000 + index * 1000, data: { role: 'assistant', content: [{ type: 'text', text: filler }] } });
+	}
+	longEvents.push(toolCall(7, 'bash', { command: `mkdir -p "${path.join(longWs, longDirName)}" && sips -s format jpeg -Z 2048 in.heic --out "${path.join(longWs, longFile)}"` }));
+	await writeSessionLog(longSession, longEvents);
+	const longCtx = makeCtx({ id: 'ws-long', title: '长会话', path: longWs }, {
+		[longSession]: { events: longEvents, cwd: longWs, revision: 'l1', createdAt: Date.now() - 900000 }
+	});
+	const longFolder = `长会话与临时目录-${shortId(longSession)}`;
+	const longPreview = await _internals.runTidy(longCtx, { preview: true });
+	const longRow = longPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === longSession);
+	check('长会话尾部创建的目录被认领', longRow?.files?.includes(longFile), longRow?.files);
+	await _internals.runTidy(longCtx, { preview: false });
+	check('长会话尾部目录被搬进归档夹', fs.existsSync(path.join(longWs, longFolder, longFile)) && !fs.existsSync(path.join(longWs, longDirName)), fs.readdirSync(longWs));
+
 	console.log('孤儿（父会话已删除）子会话的产物归档');
 	const orphanWs = path.join(TMP, 'orphan-ws');
 	const orphanRoot = 'session-0rr0r000-0000';
