@@ -27,9 +27,9 @@ async function write(file, text) {
 	await fsp.writeFile(file, text, 'utf8');
 }
 
-function toolCall(seq, name, args) {
+function toolCall(seq, name, args, time = Date.now()) {
 	// 带 time：真实日志事件都有时间戳，补收逻辑要靠它算会话时间窗。
-	return { type: 'tool/call', seq, time: Date.now(), data: { turn: 1, step: seq, callId: `call_${seq}`, name, arguments: JSON.stringify(args) } };
+	return { type: 'tool/call', seq, time, data: { turn: 1, step: seq, callId: `call_${seq}`, name, arguments: JSON.stringify(args) } };
 }
 
 // 造一份「一帧一条事件」的多帧 zstd 会话日志（和 DSH 真实日志同构）
@@ -1038,6 +1038,39 @@ async function main() {
 	await _internals.runTidy(liveCtx, { preview: false });
 	check('他人的新文件留在原处', fs.existsSync(path.join(stealWs, liveRel)), fs.readdirSync(path.join(stealWs, 'work')));
 	check('旧会话归档夹里没有他人的新文件', !fs.existsSync(path.join(stealWs, oldFolder, liveRel)), fs.readdirSync(path.join(stealWs, oldFolder, 'work')));
+
+	// 会话早期 `mkdir -p work` 认领了整个目录；多年后别的会话在同目录下写的新文件
+	// 不能被这个目录认领吸走（目录认领必须卡会话时间窗上界）。
+	console.log('目录认领只收会话时间窗内的文件');
+	const claimWs = path.join(TMP, 'claim-ws');
+	const claimSession = 'session-claim777-0000';
+	const lateSession = 'session-late888-0000';
+	const t0 = Date.now() - 2 * 60 * 60 * 1000;
+	const claimEvents = [
+		{ type: 'session/title', seq: 0, time: t0, data: { title: '目录认领会话' } },
+		toolCall(1, 'bash', { command: 'mkdir -p work' }, t0),
+		toolCall(2, 'write', { file_path: path.join(claimWs, 'work', 'own.txt') }, t0 + 60000)
+	];
+	await write(path.join(claimWs, 'work', 'own.txt'), 'own');
+	fs.utimesSync(path.join(claimWs, 'work', 'own.txt'), new Date(t0 + 60000), new Date(t0 + 60000));
+	await write(path.join(claimWs, 'work', 'late.txt'), 'other session later');
+	await writeSessionLog(claimSession, claimEvents);
+	const lateEvents = [
+		{ type: 'session/title', seq: 0, time: Date.now(), data: { title: '后来的会话' } },
+		toolCall(1, 'write', { file_path: path.join(claimWs, 'work', 'late.txt') }, Date.now())
+	];
+	await writeSessionLog(lateSession, lateEvents);
+	const claimCtx = makeCtx({ id: 'ws-claim', title: '目录认领工作区', path: claimWs }, {
+		[claimSession]: { events: claimEvents, cwd: claimWs, revision: 'c1', createdAt: t0 },
+		[lateSession]: { events: lateEvents, cwd: claimWs, revision: 'l1', createdAt: Date.now() }
+	});
+	const claimPreview = await _internals.runTidy(claimCtx, { preview: true });
+	const claimRow = claimPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === claimSession);
+	check('目录认领包含会话期间写的文件', (claimRow?.files ?? []).includes(path.join('work', 'own.txt')), claimRow?.files);
+	check('目录认领不含会话结束后的新文件', !(claimRow?.files ?? []).includes(path.join('work', 'late.txt')), claimRow?.files);
+	await _internals.runTidy(claimCtx, { preview: false });
+	check('会话期间的文件进了归档夹', fs.existsSync(path.join(claimWs, `目录认领会话-${shortId(claimSession)}`, 'work', 'own.txt')), fs.readdirSync(claimWs));
+	check('别人的新文件没有被认领会话吸走', !fs.existsSync(path.join(claimWs, `目录认领会话-${shortId(claimSession)}`, 'work', 'late.txt')), fs.readdirSync(path.join(claimWs, `目录认领会话-${shortId(claimSession)}`, 'work')));
 
 	console.log('工作区改名预检');
 	const renameWs = path.join(TMP, 'rename-ws');
