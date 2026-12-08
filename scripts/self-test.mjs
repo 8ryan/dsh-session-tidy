@@ -28,7 +28,8 @@ async function write(file, text) {
 }
 
 function toolCall(seq, name, args) {
-	return { type: 'tool/call', seq, data: { turn: 1, step: seq, callId: `call_${seq}`, name, arguments: JSON.stringify(args) } };
+	// 带 time：真实日志事件都有时间戳，补收逻辑要靠它算会话时间窗。
+	return { type: 'tool/call', seq, time: Date.now(), data: { turn: 1, step: seq, callId: `call_${seq}`, name, arguments: JSON.stringify(args) } };
 }
 
 // 造一份「一帧一条事件」的多帧 zstd 会话日志（和 DSH 真实日志同构）
@@ -997,6 +998,46 @@ async function main() {
 	await _internals.runTidy(dirCtx, { preview: false });
 	check('包内旧时间戳的解包文件被补收', fs.existsSync(path.join(dirWs, dirFolder, zipRel)), fs.readdirSync(path.join(dirWs, dirFolder, zipParentRel)));
 	check('根部解包目录被收干净', !fs.existsSync(path.join(dirWs, '项目', 'tmpl')), fs.readdirSync(path.join(dirWs, '项目')));
+
+	// 旧会话早已结束，清单里的扫描时间停在过去；另一个会话后来在同名目录里写新文件，
+	// 不能被旧会话的「补收」当成自己的遗留物偷走。
+	console.log('不补收旧会话同名目录里别的新文件');
+	const stealWs = path.join(TMP, 'steal-ws');
+	const oldSession = 'session-old4444-0000';
+	const liveSession = 'session-live5555-0000';
+	const stealBaseRel = path.join('work', 'base.txt');
+	await write(path.join(stealWs, stealBaseRel), 'base');
+	const oldEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '旧会话' } },
+		toolCall(1, 'write', { file_path: path.join(stealWs, stealBaseRel) })
+	];
+	await writeSessionLog(oldSession, oldEvents);
+	const stealCtx = makeCtx({ id: 'ws-steal', title: '旧会话工作区', path: stealWs }, {
+		[oldSession]: { events: oldEvents, cwd: stealWs, revision: 's1', createdAt: Date.now() - 60000 }
+	});
+	await _internals.runTidy(stealCtx, { preview: false });
+	const oldFolder = `旧会话-${shortId(oldSession)}`;
+	check('旧会话自己的文件先归档', fs.existsSync(path.join(stealWs, oldFolder, stealBaseRel)), fs.readdirSync(path.join(stealWs, oldFolder, 'work')));
+	// 另一个（仍在运行的）会话后来在同一个 work/ 目录里继续写脚本。
+	const liveRel = path.join('work', 'new', 'script.py');
+	await write(path.join(stealWs, liveRel), '# 别人的新文件');
+	const future = new Date(Date.now() + 30 * 60 * 1000);
+	fs.utimesSync(path.join(stealWs, liveRel), future, future);
+	const liveEvents = [
+		{ type: 'session/title', seq: 0, data: { title: '运行中会话' } },
+		toolCall(1, 'write', { file_path: path.join(stealWs, liveRel) })
+	];
+	await writeSessionLog(liveSession, liveEvents);
+	const liveCtx = makeCtx({ id: 'ws-steal', title: '旧会话工作区', path: stealWs }, {
+		[oldSession]: { events: oldEvents, cwd: stealWs, revision: 's1', createdAt: Date.now() - 60000 },
+		[liveSession]: { events: liveEvents, cwd: stealWs, revision: 'l1', createdAt: Date.now() - 30000, running: true }
+	});
+	const stealPreview = await _internals.runTidy(liveCtx, { preview: true });
+	const stealRow = stealPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === oldSession);
+	check('preview 不把他人的新文件算作旧会话待整理', !(stealRow?.files ?? []).includes(liveRel), stealRow?.files);
+	await _internals.runTidy(liveCtx, { preview: false });
+	check('他人的新文件留在原处', fs.existsSync(path.join(stealWs, liveRel)), fs.readdirSync(path.join(stealWs, 'work')));
+	check('旧会话归档夹里没有他人的新文件', !fs.existsSync(path.join(stealWs, oldFolder, liveRel)), fs.readdirSync(path.join(stealWs, oldFolder, 'work')));
 
 	console.log('工作区改名预检');
 	const renameWs = path.join(TMP, 'rename-ws');
