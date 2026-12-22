@@ -1385,6 +1385,26 @@ async function main() {
 	const nnOuterRow = nnApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === nestOuterSession);
 	check('父工作区整理不碰嵌套工作区根', fs.existsSync(nnInnerFile) && !fs.existsSync(path.join(nnOuterWs, `外层会话-${shortId(nestOuterSession)}`)) && (nnOuterRow?.files?.length ?? 0) === 0, { files: nnOuterRow?.files, outer: fs.readdirSync(nnOuterWs) });
 
+	console.log('归档后残留的悬空缓存链接也会清掉');
+	const symWs = path.join(TMP, 'sym-ws');
+	const symSession = 'session-e0e00003-0003';
+	const symDir = path.join(symWs, 'symproj');
+	const symFile = path.join(symDir, 'a.txt');
+	await write(symFile, 'x');
+	await fsp.mkdir(path.join(symDir, 'tmp', 'cache'), { recursive: true });
+	await fsp.symlink('missing-target', path.join(symDir, 'tmp', 'cache', 'old-link'));
+	const symEvents = [
+		{ type: 'session', cwd: symWs },
+		{ type: 'session/title', seq: 0, data: { title: '悬空链接测试' } },
+		toolCall(1, 'write', { file_path: symFile, content: 'x' }, Date.now() - 60000),
+		toolCall(2, 'bash', { command: `cd "${symDir}" && ln -sf missing-target tmp/cache/old-link` }, Date.now() - 59000)
+	];
+	await writeSessionLog(symSession, symEvents);
+	const symCtx = makeCtx({ id: 'ws-sym', title: '悬空链接', path: symWs }, { [symSession]: { events: symEvents, cwd: symWs, revision: 's1', createdAt: Date.now() - 120000 } });
+	const symFolder = `悬空链接测试-${shortId(symSession)}`;
+	await _internals.runTidy(symCtx, { preview: false });
+	check('归档后根部目录干净、归档文件保留', fs.existsSync(path.join(symWs, symFolder, 'symproj', 'a.txt')) && !fs.existsSync(symDir), fs.readdirSync(symWs));
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
