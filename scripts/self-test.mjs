@@ -1405,6 +1405,22 @@ async function main() {
 	await _internals.runTidy(symCtx, { preview: false });
 	check('归档后根部目录干净、归档文件保留', fs.existsSync(path.join(symWs, symFolder, 'symproj', 'a.txt')) && !fs.existsSync(symDir), fs.readdirSync(symWs));
 
+	console.log('只建目录且只剩悬空链接时也会清掉');
+	const onlyWs = path.join(TMP, 'only-ws');
+	const onlySession = 'session-e0e00004-0004';
+	const onlyDir = path.join(onlyWs, 'junkonly');
+	await fsp.mkdir(path.join(onlyDir, 'cache'), { recursive: true });
+	await fsp.symlink('missing-target', path.join(onlyDir, 'cache', 'dead-link'));
+	const onlyEvents = [
+		{ type: 'session', cwd: onlyWs },
+		{ type: 'session/title', seq: 0, data: { title: '只建目录测试' } },
+		toolCall(1, 'bash', { command: `mkdir -p "${onlyDir}/cache" && ln -sf missing-target "${onlyDir}/cache/dead-link"` }, Date.now() - 60000)
+	];
+	await writeSessionLog(onlySession, onlyEvents);
+	const onlyCtx = makeCtx({ id: 'ws-only', title: '只建目录', path: onlyWs }, { [onlySession]: { events: onlyEvents, cwd: onlyWs, revision: 's1', createdAt: Date.now() - 120000 } });
+	await _internals.runTidy(onlyCtx, { preview: false });
+	check('根部空壳目录被清掉', !fs.existsSync(onlyDir), fs.readdirSync(onlyWs));
+
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
