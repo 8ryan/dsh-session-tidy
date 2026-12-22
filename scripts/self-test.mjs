@@ -1152,7 +1152,7 @@ async function main() {
 	check('根部遗留目录被收干净', !fs.existsSync(path.join(strayWs, strayDirName)), fs.readdirSync(strayWs));
 	check('渲染临时目录不归档并被清掉', !fs.existsSync(path.join(strayWs, strayFolder, '.dsh-office.ABCdef')), fs.readdirSync(path.join(strayWs, strayFolder)));
 	const strayManifest = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-stray'), 'utf8'));
-	check('遗留目录归属被记进清单', strayManifest.dirClaims?.[strayDirName] === straySession, strayManifest.dirClaims);
+	check('遗留目录归属不再长期缓存在清单里（旧认领会失效重算）', !strayManifest.dirClaims?.[strayDirName], strayManifest.dirClaims);
 	check('搬走后归档夹名符合会话标题-id', fs.existsSync(path.join(strayWs, strayFolder)) && strayRow2?.folder === strayFolder, strayRow2?.folder);
 
 	console.log('长会话末尾创建的目录也能被认领');
@@ -1263,6 +1263,127 @@ async function main() {
 	const dateApply = await _internals.runTidy(dateCtx, { preview: false });
 	check('日期后缀目录被搬进会话归档夹', fs.existsSync(path.join(dateWs, dateFolder, dateScript)) && fs.existsSync(path.join(dateWs, dateFolder, dateXlsx)), fs.readdirSync(dateWs));
 	check('根部日期后缀目录被收干净', !fs.existsSync(path.join(dateWs, dateDirName)), fs.readdirSync(dateWs));
+
+
+	console.log('ptc-dispatch 嵌套调用：跨工作区写手的目录也能认领');
+	const extWs = path.join(TMP, 'ext-ws');
+	const otherWs = path.join(TMP, 'other-ws');
+	const extSession = 'session-e0e00001-0001';
+	const foreignSession = 'session-f0f00002-0002';
+	const demoSub = path.join(extWs, 'check-demo', 'sub');
+	const demoA = path.join(demoSub, 'a.txt');
+	const demoB = path.join(demoSub, 'b.txt');
+	await write(demoA, 'aaa');
+	await write(demoB, 'bbb');
+	const ptcBase = Date.now() - 60000;
+	await fsp.utimes(demoB, new Date(ptcBase + 30), new Date(ptcBase + 30));
+	const ptcEvents = [
+		{ type: 'session', cwd: extWs },
+		{ type: 'session/title', seq: 0, data: { title: '跨区写手' } },
+		{ type: 'tool/ptc-dispatch', seq: 1, time: ptcBase, data: { name: 'write', arguments: { file_path: demoA, content: 'aaa' }, meta: { cwd: extWs } } },
+		{ type: 'tool/ptc-dispatch', seq: 2, time: ptcBase + 25, data: { name: 'bash', arguments: { command: 'python3 make.py' }, meta: { cwd: extWs } } }
+	];
+	await writeSessionLog(extSession, [{ type: 'session', cwd: extWs }, { type: 'session/title', seq: 0, data: { title: '本区空会话' } }]);
+	await writeSessionLog(foreignSession, ptcEvents);
+	const ptcCtx = makeCtx([
+		{ id: 'ws-ext', title: '跨区目标区', path: extWs, sessionIds: [extSession] },
+		{ id: 'ws-other', title: '写手原区', path: otherWs, sessionIds: [foreignSession] }
+	], {
+		[extSession]: { events: [{ type: 'session', cwd: extWs }, { type: 'session/title', seq: 0, data: { title: '本区空会话' } }], cwd: extWs, revision: 'e1', createdAt: ptcBase - 1000 },
+		[foreignSession]: { events: ptcEvents, cwd: otherWs, revision: 'f1', createdAt: ptcBase - 2000 }
+	});
+	const ptcFolder = `跨区写手-${shortId(foreignSession)}`;
+	const ptcPreview = await _internals.runTidy(ptcCtx, { preview: true, workspaceId: 'ws-ext' });
+	const ptcRow = ptcPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === foreignSession);
+	check('嵌套 write 与时间兜底命中跨区目录', ptcRow?.files?.includes(path.join('check-demo', 'sub', 'a.txt')) && ptcRow?.files?.includes(path.join('check-demo', 'sub', 'b.txt')), ptcRow?.files);
+	const ptcApply = await _internals.runTidy(ptcCtx, { preview: false, workspaceId: 'ws-ext' });
+	check('跨区写手的目录被收进目标工作区归档夹', fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'a.txt')) && fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'b.txt')), fs.readdirSync(extWs));
+
+	console.log('目录被旧会话提过：以真实写入时间为准');
+	const ovWs = path.join(TMP, 'ov-ws');
+	const ovOldSession = 'session-a0a00001-0001';
+	const ovNewSession = 'session-b0b00002-0002';
+	const ovWork = path.join(ovWs, 'work');
+	const ovFinal = path.join(ovWork, 'sub', 'final.py');
+	await write(ovFinal, 'print(2)');
+	const ovBase = Date.now() - 60000;
+	await fsp.utimes(ovFinal, new Date(ovBase + 30), new Date(ovBase + 30));
+	const ovEvents = {
+		[ovOldSession]: { cwd: ovWs, revision: 'o1', createdAt: ovBase - 3600000 - 1000, events: [
+			{ type: 'session', cwd: ovWs },
+			{ type: 'session/title', seq: 0, data: { title: '很早以前' } },
+			toolCall(1, 'bash', { command: `ls -la "${ovWork}"` }, ovBase - 3600000)
+		] },
+		[ovNewSession]: { cwd: ovWs, revision: 'n1', createdAt: ovBase - 5000, events: [
+			{ type: 'session', cwd: ovWs },
+			{ type: 'session/title', seq: 0, data: { title: '最近构建' } },
+			toolCall(1, 'bash', { command: 'node build.js' }, ovBase + 25)
+		] }
+	};
+	for (const [id, def] of Object.entries(ovEvents)) await writeSessionLog(id, def.events);
+	// 预置一份过期的 dirClaims（指向一个不存在的旧会话）：旧缓存不得再压制新证据
+	await fsp.mkdir(path.join(process.env.DSH_HOME, 'session-output'), { recursive: true });
+	await write(path.join(process.env.DSH_HOME, 'session-output', 'ws-ov.json'), JSON.stringify({ version: 1, workspace: { id: 'ws-ov', path: ovWs, title: '时间证据' }, dirClaims: { work: 'session-zzzz0000-0000' }, sessions: {} }));
+	const ovCtx = makeCtx({ id: 'ws-ov', title: '时间证据', path: ovWs }, ovEvents);
+	const ovFolder = `最近构建-${shortId(ovNewSession)}`;
+	const ovPreview = await _internals.runTidy(ovCtx, { preview: true });
+	const ovRows = ovPreview.value?.workspaces?.[0]?.rows ?? [];
+	const ovRowNew = ovRows.find((row) => row.sessionId === ovNewSession);
+	const ovRowOld = ovRows.find((row) => row.sessionId === ovOldSession);
+	check('旧会话提到过目录也不抢新写入的文件', Boolean(ovRowNew?.files?.includes(path.join('work', 'sub', 'final.py'))) && !ovRowOld?.files?.includes(path.join('work', 'sub', 'final.py')), { newRow: ovRowNew?.files, oldRow: ovRowOld?.files });
+	const ovApply = await _internals.runTidy(ovCtx, { preview: false });
+	const ovManifest = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-ov'), 'utf8'));
+	check('旧 dirClaims 失效且文件归到新会话归档夹', fs.existsSync(path.join(ovWs, ovFolder, 'work', 'sub', 'final.py')) && Object.keys(ovManifest.dirClaims ?? {}).length === 0, { dirClaims: ovManifest.dirClaims, top: fs.readdirSync(ovWs) });
+
+	console.log('根部出现的已归档重复副本会被清理');
+	const ddWs = path.join(TMP, 'dup-ws');
+	const ddSession = 'session-d0d00001-0001';
+	const ddRel = path.join('proj', 'a.txt');
+	const ddFile = path.join(ddWs, ddRel);
+	await write(ddFile, 'same-bytes');
+	const ddEvents = [
+		{ type: 'session', cwd: ddWs },
+		{ type: 'session/title', seq: 0, data: { title: '重复副本测试' } },
+		toolCall(1, 'write', { file_path: ddFile, content: 'same-bytes' }, Date.now() - 60000)
+	];
+	await writeSessionLog(ddSession, ddEvents);
+	const ddCtx = makeCtx({ id: 'ws-dup', title: '重复副本', path: ddWs }, { [ddSession]: { events: ddEvents, cwd: ddWs, revision: 'u1', createdAt: Date.now() - 120000 } });
+	const ddFolder = `重复副本测试-${shortId(ddSession)}`;
+	const ddFirst = await _internals.runTidy(ddCtx, { preview: false });
+	check('首轮归档成功', fs.existsSync(path.join(ddWs, ddFolder, ddRel)) && !fs.existsSync(ddFile), ddFirst.value?.workspaces?.[0]?.rows?.[0]);
+	await write(ddFile, 'same-bytes');
+	const ddPreview = await _internals.runTidy(ddCtx, { preview: true });
+	const ddRowP = ddPreview.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === ddSession);
+	check('预览报告已归档重复副本', (ddRowP?.duplicatesPending ?? 0) === 1 && fs.existsSync(ddFile), ddRowP);
+	const ddApply = await _internals.runTidy(ddCtx, { preview: false });
+	const ddRowA = ddApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === ddSession);
+	check('正式整理清理根副本并保留归档副本', !fs.existsSync(path.join(ddWs, 'proj')) && fs.existsSync(path.join(ddWs, ddFolder, ddRel)) && (ddRowA?.cleanedDuplicates ?? 0) === 1, ddRowA);
+
+	console.log('已注册的嵌套工作区根不会被父工作区整理');
+	const nnOuterWs = path.join(TMP, 'nest-outer');
+	const nnInnerWs = path.join(nnOuterWs, 'inner');
+	const nestOuterSession = 'session-0a0a0001-0001';
+	const nestInnerSession = 'session-0b0b0002-0002';
+	const nnInnerFile = path.join(nnInnerWs, '_work', 'a.txt');
+	await write(nnInnerFile, 'nested');
+	const nestInnerEvents = [
+		{ type: 'session', cwd: nnInnerWs },
+		{ type: 'session/title', seq: 0, data: { title: '嵌套区会话' } },
+		toolCall(1, 'write', { file_path: nnInnerFile, content: 'nested' }, Date.now() - 60000)
+	];
+	const nestOuterEvents = [{ type: 'session', cwd: nnOuterWs }, { type: 'session/title', seq: 0, data: { title: '外层会话' } }];
+	await writeSessionLog(nestOuterSession, nestOuterEvents);
+	await writeSessionLog(nestInnerSession, nestInnerEvents);
+	const nnCtx = makeCtx([
+		{ id: 'ws-nest-outer', title: '嵌套外层', path: nnOuterWs, sessionIds: [nestOuterSession] },
+		{ id: 'ws-nest-inner', title: '嵌套内层', path: nnInnerWs, sessionIds: [nestInnerSession] }
+	], {
+		[nestOuterSession]: { events: nestOuterEvents, cwd: nnOuterWs, revision: 'x1', createdAt: Date.now() - 120000 },
+		[nestInnerSession]: { events: nestInnerEvents, cwd: nnInnerWs, revision: 'y1', createdAt: Date.now() - 120000 }
+	});
+	const nnApply = await _internals.runTidy(nnCtx, { preview: false, workspaceId: 'ws-nest-outer' });
+	const nnOuterRow = nnApply.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === nestOuterSession);
+	check('父工作区整理不碰嵌套工作区根', fs.existsSync(nnInnerFile) && !fs.existsSync(path.join(nnOuterWs, `外层会话-${shortId(nestOuterSession)}`)) && (nnOuterRow?.files?.length ?? 0) === 0, { files: nnOuterRow?.files, outer: fs.readdirSync(nnOuterWs) });
 
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
