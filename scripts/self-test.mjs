@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import { scanFrames, readHeader, rewriteHeaderCwd } from '../vendor/mover/index.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 // 临时工作区必须放在插件包外：插件自身目录永不参与整理（SELF_ROOT）
@@ -40,27 +41,51 @@ async function writeSessionLog(sessionId, events) {
 	await fsp.writeFile(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.concat(frames));
 }
 
-function sessionLogText(sessionId) {
+function zstdFrame(text, checksum = true) {
+	return zlib.zstdCompressSync(Buffer.from(text, 'utf8'), checksum ? { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } } : undefined);
+}
+
+function sessionLogFile(sessionId) {
 	const dir = path.join(process.env.DSH_HOME, 'sessions');
-	if (!fs.existsSync(dir)) return '';
+	if (!fs.existsSync(dir)) return undefined;
 	for (const project of fs.readdirSync(dir)) {
 		const file = path.join(dir, project, sessionId, 'session.v4.jsonl.zstd');
-		if (!fs.existsSync(file)) continue;
-		const buffer = fs.readFileSync(file);
-		const parts = [];
-		let start = -1;
-		for (let index = 0; index + 3 < buffer.length; index += 1) {
-			if (buffer[index] === 0x28 && buffer[index + 1] === 0xb5 && buffer[index + 2] === 0x2f && buffer[index + 3] === 0xfd) {
-				if (start >= 0) parts.push(buffer.subarray(start, index));
-				start = index;
-			}
-		}
-		if (start >= 0) parts.push(buffer.subarray(start));
-		return parts.map((frame) => {
-			try { return zlib.zstdDecompressSync(frame).toString('utf8'); } catch { return ''; }
-		}).join('');
+		if (fs.existsSync(file)) return file;
 	}
-	return '';
+	return undefined;
+}
+
+// 写一份真实 DSH 形状的日志：首帧恰好一行 session header，后续每个事件独立成帧。
+async function writeCanonicalSessionLog(sessionId, header, events) {
+	const file = path.join(process.env.DSH_HOME, 'sessions', '--proj-test--', sessionId, 'session.v4.jsonl.zstd');
+	await fsp.mkdir(path.dirname(file), { recursive: true });
+	const frames = [zstdFrame(`${JSON.stringify(header)}\n`), ...events.map((event) => zstdFrame(`${JSON.stringify(event)}\n`))];
+	await fsp.writeFile(file, Buffer.concat(frames));
+}
+
+async function writeRawSessionLog(sessionId, frameTexts) {
+	const file = path.join(process.env.DSH_HOME, 'sessions', '--proj-test--', sessionId, 'session.v4.jsonl.zstd');
+	await fsp.mkdir(path.dirname(file), { recursive: true });
+	await fsp.writeFile(file, Buffer.concat(frameTexts.map((text) => zstdFrame(text))));
+}
+
+function readZstdFrameDetails(sessionId) {
+	const file = sessionLogFile(sessionId);
+	const buffer = fs.readFileSync(file);
+	return scanFrames(buffer).map(([start, end]) => ({
+		start,
+		end,
+		text: zlib.zstdDecompressSync(buffer.subarray(start, end)).toString('utf8'),
+		checksum: (buffer[start + 4] & 0x04) !== 0,
+		bytes: buffer.subarray(start, end)
+	}));
+}
+
+function sessionLogText(sessionId) {
+	const file = sessionLogFile(sessionId);
+	if (!file) return '';
+	const buffer = fs.readFileSync(file);
+	return scanFrames(buffer).map(([start, end]) => zlib.zstdDecompressSync(buffer.subarray(start, end)).toString('utf8')).join('');
 }
 
 function countSymlinks(dir, found = []) {
@@ -1534,6 +1559,69 @@ async function main() {
 		for (const dispose of v3Disposers.reverse()) { try { dispose(); } catch { /* ignore */ } }
 	}
 	check('v3 挂载/改名期间无警告日志', v3Logs.length === 0, v3Logs);
+	console.log('zstd 会话日志分帧与旧式单帧修复');
+	{
+		const oldPath = path.join(TMP, '旧工作区', '报告.md');
+		const newPath = path.join(TMP, '归档区', '报告.md');
+		const header = { type: 'session', version: 4, id: 'session-zstd-00000001', createdAt: 1000, cwd: path.join(TMP, '旧工作区'), isSeeded: false, delegationDepth: 0, agentPreset: 'default' };
+		const events = [
+			{ type: 'session/title', seq: 0, time: 1001, data: { title: '旧路径' } },
+			{ type: 'tool/call', seq: 1, time: 1002, data: { turn: 1, step: 1, callId: 'call_1', name: 'write', arguments: JSON.stringify({ file_path: oldPath }) } },
+			{ type: 'tool/result', seq: 2, time: 1003, data: { callId: 'call_1', content: oldPath, isError: false } }
+		];
+		const eventsText = events.map((event) => `${JSON.stringify(event)}\n`).join('');
+		const checksummed = (bytes) => (bytes[4] & 0x04) !== 0;
+
+		const canonicalBytes = Buffer.concat([
+			zstdFrame(`${JSON.stringify({ ...header, cwd: '/old/project' })}\n`),
+			zstdFrame(`${JSON.stringify(events[0])}\n`, false),
+			zstdFrame(`${JSON.stringify(events[1])}\n`, false)
+		]);
+		const canonicalRewritten = rewriteHeaderCwd(canonicalBytes, '/new/project');
+		const canonicalRanges = scanFrames(canonicalRewritten);
+		const originalRanges = scanFrames(canonicalBytes);
+		check('mover rewriteHeaderCwd 正常多帧帧数不变且首帧仅 header', canonicalRanges.length === 3 && zlib.zstdDecompressSync(canonicalRewritten.subarray(...canonicalRanges[0])).toString('utf8') === `${JSON.stringify({ ...header, cwd: '/new/project' })}\n`, canonicalRanges);
+		check('mover rewriteHeaderCwd 正常多帧 header 更新且 events 字节级保留', readHeader(canonicalRewritten).cwd === '/new/project' && canonicalRewritten.subarray(canonicalRanges[0][1]).equals(canonicalBytes.subarray(originalRanges[0][1])));
+		check('mover rewriteHeaderCwd 新 header 帧带 checksum', checksummed(canonicalRewritten.subarray(...canonicalRanges[0])));
+
+		const legacyBytes = zstdFrame(`${JSON.stringify({ ...header, cwd: '/old/legacy' })}\n${eventsText}`, false);
+		const legacyRewritten = rewriteHeaderCwd(legacyBytes, '/new/legacy');
+		const legacyRanges = scanFrames(legacyRewritten);
+		const legacyTexts = legacyRanges.map(([start, end]) => zlib.zstdDecompressSync(legacyRewritten.subarray(start, end)).toString('utf8'));
+		check('mover rewriteHeaderCwd 旧式单帧拆成 header + events 两帧', legacyRanges.length === 2, legacyRanges.length);
+		check('mover rewriteHeaderCwd 旧式单帧首帧仅一行新 header', legacyTexts[0] === `${JSON.stringify({ ...header, cwd: '/new/legacy' })}\n`, legacyTexts[0]);
+		check('mover rewriteHeaderCwd 旧式单帧 events 完整保留', legacyTexts[1] === eventsText);
+		check('mover rewriteHeaderCwd 旧式单帧可被严格 readHeader 读取且新帧带 checksum', readHeader(legacyRewritten).cwd === '/new/legacy' && legacyRanges.every(([start, end]) => checksummed(legacyRewritten.subarray(start, end))));
+
+		const canonicalSid = 'session-zstd-a0000001';
+		await writeCanonicalSessionLog(canonicalSid, { ...header, id: canonicalSid }, events);
+		const canonicalTidy = await _internals.rewriteSessionPaths(canonicalSid, [{ from: oldPath, to: newPath }]);
+		const canonicalAfter = readZstdFrameDetails(canonicalSid);
+		const canonicalEventRecords = canonicalAfter.slice(1).map((frame) => frame.text.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+		check('tidy 正常多帧改写保持帧数且首帧仍恰好一行 header', canonicalAfter.length === 4 && canonicalAfter[0].text === `${JSON.stringify({ ...header, id: canonicalSid })}\n` && canonicalAfter[0].text.indexOf('\n') === canonicalAfter[0].text.length - 1, canonicalAfter[0].text);
+		check('tidy 正常多帧改写替换所有命中事件且不丢事件', canonicalTidy.changed === 2 && canonicalAfter[1].text === `${JSON.stringify(events[0])}\n` && canonicalAfter.slice(2).every((frame) => frame.text.includes(newPath)) && canonicalAfter.every((frame) => !frame.text.includes(oldPath)) && canonicalEventRecords.flat().length === events.length, canonicalTidy);
+		check('tidy 正常多帧改写输出全部带 checksum', canonicalAfter.every((frame) => frame.checksum));
+		check('tidy 正常多帧改写后事件 JSON 仍完整可解析', canonicalEventRecords.flat().every((event, index) => event.seq === events[index].seq));
+
+		const legacySid = 'session-zstd-b0000002';
+		await writeRawSessionLog(legacySid, [`${JSON.stringify({ ...header, id: legacySid })}\n${eventsText}`]);
+		const legacyBefore = readZstdFrameDetails(legacySid);
+		const legacyTidy = await _internals.rewriteSessionPaths(legacySid, [{ from: oldPath, to: newPath }]);
+		const legacyAfter = readZstdFrameDetails(legacySid);
+		const expectedEvents = eventsText.replaceAll(oldPath, newPath);
+		check('tidy 旧式单帧改写拆成 header + events 两帧', legacyBefore.length === 1 && legacyAfter.length === 2 && legacyTidy.changed === 1 && !legacyTidy.skipped, legacyTidy);
+		check('tidy 旧式单帧首帧仅一行原 header', legacyAfter[0].text === `${JSON.stringify({ ...header, id: legacySid })}\n`);
+		check('tidy 旧式单帧 events 拆帧后逐字保留并完成路径替换', legacyAfter[1].text === expectedEvents && !legacyAfter[1].text.includes(oldPath), legacyAfter[1].text);
+		check('tidy 旧式单帧改写输出所有帧带 checksum', legacyAfter.every((frame) => frame.checksum));
+		const diskEvents = await _internals.readSessionEventsFromDisk(legacySid);
+		check('磁盘兜底读法按帧结构读出 header 与全部事件', diskEvents.length === 4 && diskEvents[0].type === 'session' && diskEvents[3].seq === 2, diskEvents.length);
+
+		const badSid = 'session-zstd-c0000003';
+		await writeRawSessionLog(badSid, [`${JSON.stringify({ ...header, id: badSid })}\n{"type":"tool/call"`]);
+		const badBefore = fs.readFileSync(sessionLogFile(badSid));
+		const badTidy = await _internals.rewriteSessionPaths(badSid, [{ from: oldPath, to: newPath }]);
+		check('tidy 旧式单帧事件残缺时拒绝改写且原文件不变', badTidy.changed === 0 && badTidy.skipped === 'invalid-legacy-events' && fs.readFileSync(sessionLogFile(badSid)).equals(badBefore), badTidy);
+	}
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 

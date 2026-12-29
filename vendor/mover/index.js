@@ -579,7 +579,9 @@ export function readHeader(buf, compression = 'zstd') {
 	return JSON.parse(text);
 }
 
-/** 用新 cwd 重写首帧并拼回其余帧（字节级保留）。返回新 Buffer。 */
+/** 用新 cwd 重写首帧并拼回其余帧（正常多帧的文件部分字节级保留）。
+ * 旧式单帧会话把 header 和 events 压在同一条 zstd 帧里；DSH 读取要求首帧
+ * 恰好只有一行 header，因此这里把 events 行拆成紧随其后的独立帧，绝不丢弃。 */
 export function rewriteHeaderCwd(buf, nextCwd, compression = 'zstd') {
 	if (compression === 'none') {
 		const end = buf.indexOf(10);
@@ -588,13 +590,29 @@ export function rewriteHeaderCwd(buf, nextCwd, compression = 'zstd') {
 		header.cwd = nextCwd;
 		return Buffer.concat([Buffer.from(JSON.stringify(header) + '\n', 'utf8'), buf.subarray(end + 1)]);
 	}
-	const header = readHeader(buf, 'zstd');
 	const frames = scanFrames(buf);
+	if (frames.length < 1) throw new Error('empty session artifact');
+	const first = zstdDecompressSync(buf.subarray(frames[0][0], frames[0][1]));
+	const end = first.indexOf(10);
+	if (end < 0) throw new Error('first frame is not one newline-terminated header line');
+	if (end === 0) throw new Error('empty session artifact');
+	const header = JSON.parse(first.subarray(0, end).toString('utf8'));
+	if (typeof header !== 'object' || header === null || Array.isArray(header)) {
+		throw new Error('first frame is not a JSON session header');
+	}
 	header.cwd = nextCwd;
 	const newFrame0 = zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n', 'utf8'), {
 		params: { [constants.ZSTD_c_checksumFlag]: 1 }
 	});
-	return Buffer.concat([newFrame0, buf.subarray(frames[0][1])]);
+	const tail = first.subarray(end + 1);
+	const rest = buf.subarray(frames[0][1]);
+	if (tail.length === 0) return Buffer.concat([newFrame0, rest]);
+	if (tail.at(-1) !== 10) throw new Error('first frame carries an incomplete legacy event line');
+	// 旧式单帧：header 与 events 原本共享一帧。拆出完整 events 行后重新压成独立帧。
+	const tailFrame = zstdCompressSync(tail, {
+		params: { [constants.ZSTD_c_checksumFlag]: 1 }
+	});
+	return Buffer.concat([newFrame0, tailFrame, rest]);
 }
 
 // Preserve the original event log. A final event makes the working-directory
