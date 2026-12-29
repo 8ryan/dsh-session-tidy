@@ -122,6 +122,123 @@ function peekService(ctx, key) {
 	}
 }
 
+//#region 宿主兼容层：工作区注册表 v3（主目录从实体 path 迁入 environments）
+// DSH workspace v3 起，工作区实体不再有 `path` 字段：主目录登记在
+// `registry.environments`（`get(defaultEnvironmentId).resources[0].path`），
+// 写路径要走 `environments.setResources`。本插件与内嵌 mover 的全部业务代码
+// 仍按 `entity.path` / `entity.mutate(record => ({...record, path}))` 书写——
+// 下面这一层把 v3 注册表适配成 v2 形状，避免在几十处调用点各自处理版本差异。
+// 对没有 `environments` 的 v2 注册表（以及自测里的假注册表）原样返回，不改变行为。
+
+const compatEntityCache = new WeakMap();
+const compatRegistryCache = new WeakMap();
+const compatCtxCache = new WeakMap();
+
+/** 工作区主目录：v3 从 environments 读，取不到时回退 v2 的 entity.path。 */
+function workspacePathOf(registry, entity) {
+	if (!entity) return undefined;
+	const envId = entity.defaultEnvironmentId;
+	if (typeof envId === 'string' && envId !== '') {
+		try {
+			const dir = registry?.environments?.mainDirectory?.(envId);
+			if (typeof dir === 'string' && dir !== '') return dir;
+		} catch { /* 环境缺失时再回退到 v2 字段 */ }
+	}
+	return typeof entity.path === 'string' && entity.path !== '' ? entity.path : undefined;
+}
+
+function isRegistryV3(registry) {
+	try {
+		return typeof registry?.environments?.mainDirectory === 'function' && typeof registry?.environments?.setResources === 'function';
+	} catch {
+		return false;
+	}
+}
+
+/** 把 v3 实体包的 `mutate(record => ({...record, path}))` 翻译成 environments.setResources。 */
+async function applyV3RecordMutation(registry, entity, record, next) {
+	const beforePath = workspacePathOf(registry, entity);
+	const afterPath = typeof next?.path === 'string' && next.path !== '' ? next.path : beforePath;
+	const afterTitle = typeof next?.title === 'string' ? next.title : entity.title;
+	if (afterPath !== beforePath) {
+		const envId = entity.defaultEnvironmentId;
+		if (typeof envId !== 'string' || envId === '') throw new Error('工作区实体缺少 defaultEnvironmentId，无法更新工作目录');
+		const env = typeof registry.environments.get === 'function' ? registry.environments.get(envId) : undefined;
+		const current = Array.isArray(env?.resources) ? env.resources : [];
+		const rest = current.slice(1).filter((resource) => !(resource && resource.kind === 'dir' && samePath(resource.path, afterPath)));
+		await registry.environments.setResources(envId, [{ kind: 'dir', path: afterPath }, ...rest]);
+	}
+	if (afterTitle !== entity.title && typeof entity.setTitle === 'function') await entity.setTitle(afterTitle);
+}
+
+function compatEntity(registry, entity) {
+	if (!entity || typeof entity !== 'object') return entity;
+	if (typeof entity.path === 'string') return entity; // v2 实体或假实体：无需适配
+	if (typeof entity.defaultEnvironmentId !== 'string' || entity.defaultEnvironmentId === '') return entity;
+	if (!isRegistryV3(registry)) return entity;
+	const cached = compatEntityCache.get(entity);
+	if (cached) return cached;
+	const proxy = new Proxy(entity, {
+		get(target, prop) {
+			if (prop === 'path') return workspacePathOf(registry, target);
+			if (prop === 'mutate') {
+				return async (fn) => {
+					const record = target.record;
+					if (!record || typeof record !== 'object') {
+						if (typeof target.mutate === 'function') return target.mutate(fn);
+						throw new Error('工作区实体缺少可读记账，无法安全写入');
+					}
+					const beforePath = workspacePathOf(registry, target);
+					const next = await fn({ ...record, path: beforePath });
+					await applyV3RecordMutation(registry, target, record, next);
+				};
+			}
+			const value = Reflect.get(target, prop, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		},
+		set(target, prop, value) { return Reflect.set(target, prop, value, target); },
+		has(target, prop) { return prop === 'path' || Reflect.has(target, prop); }
+	});
+	compatEntityCache.set(entity, proxy);
+	return proxy;
+}
+
+function compatRegistry(registry) {
+	if (!isRegistryV3(registry)) return registry;
+	const cached = compatRegistryCache.get(registry);
+	if (cached) return cached;
+	const proxy = new Proxy(registry, {
+		get(target, prop) {
+			if (prop === 'list') return () => (target.list() ?? []).map((entity) => compatEntity(target, entity));
+			if (prop === 'get') return (id) => compatEntity(target, target.get(id));
+			const value = Reflect.get(target, prop, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+	compatRegistryCache.set(registry, proxy);
+	return proxy;
+}
+
+/** 返回一个 ctx 代理：`ctx.workspaceRegistry` 换成 v3 适配版，其余属性透传。 */
+function compatCtx(ctx) {
+	if (!ctx || typeof ctx !== 'object') return ctx;
+	const cached = compatCtxCache.get(ctx);
+	if (cached) return cached;
+	let registry;
+	try { registry = ctx.workspaceRegistry; } catch { registry = undefined; }
+	if (!isRegistryV3(registry)) return ctx;
+	const proxy = new Proxy(ctx, {
+		get(target, prop) {
+			if (prop === 'workspaceRegistry') return compatRegistry(registry);
+			const value = Reflect.get(target, prop, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+	compatCtxCache.set(ctx, proxy);
+	return proxy;
+}
+//#endregion
+
 //#region 存储布局编码 —— 与 @deepseek-ai/dsh-session-persistence-jsonl 语义一致的最小移植
 function encodeSegment(raw) {
 	if (raw.length === 0) throw new Error('cannot encode an empty path segment');
@@ -907,6 +1024,7 @@ function mapError(err) {
 
 /** 入口封装：会话锁 + 源/目标工作区锁（try-acquire，占用即 busy）。 */
 async function moveSessionEntry(ctx, payload = {}, hooks = {}) {
+	ctx = compatCtx(ctx);
 	const sessionId = validId(payload?.sessionId, 'sessionId');
 	const targetWorkspaceId = validId(payload?.targetWorkspaceId, 'targetWorkspaceId');
 	const release = acquireLocks(
@@ -928,6 +1046,7 @@ async function moveSessionEntry(ctx, payload = {}, hooks = {}) {
  * stashImpl 可注入（测试模拟备份失败）。
  */
 async function moveSession(ctx, { sessionId, targetWorkspaceId, sessionTitle, recordHistory = true }, hooks = {}) {
+	ctx = compatCtx(ctx);
 	const { stashImpl = stashBackup } = hooks;
 	const registry = ctx.workspaceRegistry;
 	const persistence = ctx.sessionPersistence;
@@ -1204,15 +1323,19 @@ async function moveSession(ctx, { sessionId, targetWorkspaceId, sessionTitle, re
 async function listWorkspaces(ctx) {
 	const registry = ctx.workspaceRegistry;
 	if (!registry) throw new Error('workspace registry unavailable');
-	const items = registry.list().map((entity) => ({
-		workspaceId: entity.id,
-		path: entity.path,
-		title: entity.title,
-		status: undefined,
-		sessionIds: (() => { try { return [...entity.sessionIds]; } catch { return []; } })(),
-		// 原始记账数（含归档与幽灵成员）：空工作区判定必须看原始账本，藏了成员的组不能算空
-		rawSessionCount: (() => { try { return rawRecordSessionIds(entity).length; } catch { return undefined; } })()
-	}));
+	const items = registry.list().map((entity) => {
+		const path = workspacePathOf(registry, entity);
+		const item = {
+			workspaceId: entity.id,
+			path: typeof path === 'string' ? path : '',
+			title: entity.title,
+			sessionIds: (() => { try { return [...entity.sessionIds]; } catch { return []; } })()
+		};
+		// 原始记账数（含归档与幽灵成员）：空工作区判定必须看原始账本，藏了成员的组不能算空。
+		// 读取失败给 null 而不是 undefined：RPC 返回值必须是无损 JSON（显式 undefined 会被宿主拒绝）。
+		try { item.rawSessionCount = rawRecordSessionIds(entity).length; } catch { item.rawSessionCount = null; }
+		return item;
+	});
 	let archivedSessionIds = [];
 	try { archivedSessionIds = [...registry.archivedSessionIds]; } catch { /* ignore */ }
 	return { items, archivedSessionIds };
@@ -2911,6 +3034,7 @@ async function openWorkspaceFolder(ctx, { workspaceId, path } = {}) {
  */
 /** 入口封装：工作区锁（try-acquire，占用即 busy）——与 moveSessionEntry 的目标工作区锁同键。 */
 async function repointWorkspace(ctx, payload = {}) {
+	ctx = compatCtx(ctx);
 	const workspaceId = validId(payload?.workspaceId, 'workspaceId');
 	const release = acquireLocks(`workspace:${workspaceId}`);
 	try {
@@ -2921,6 +3045,7 @@ async function repointWorkspace(ctx, payload = {}) {
 }
 
 async function repointWorkspaceLocked(ctx, { workspaceId, fromPath, newPath, dryRun = false }) {
+	ctx = compatCtx(ctx);
 	const registry = ctx.workspaceRegistry;
 	const persistence = ctx.sessionPersistence;
 	if (!registry || !persistence) throw new Error('workspace registry or session persistence service unavailable');
@@ -3334,6 +3459,7 @@ function forgetSessionIndexes(registry, sessionId) {
  */
 /** 入口封装：会话锁（try-acquire，占用即 busy）。 */
 async function deleteSessionToTrash(ctx, payload = {}, hooks = {}) {
+	ctx = compatCtx(ctx);
 	const sessionId = validId(payload?.sessionId, 'sessionId');
 	const release = acquireLocks(`session:${sessionId}`);
 	try {
@@ -3949,7 +4075,7 @@ function createAgentTools(ctx, dispatchRef) {
 						workspaceId: w.workspaceId,
 						title: w.title,
 						path: w.path,
-						sessionCount: Array.isArray(w.sessionIds) ? w.sessionIds.length : undefined
+						sessionCount: Array.isArray(w.sessionIds) ? w.sessionIds.length : 0
 					})),
 					sessions,
 					counts: scan.counts ?? {},
@@ -4205,6 +4331,7 @@ async function runDoctor(ctx, agentToolsState) {
 //#endregion
 
 export function apply(ctx) {
+	ctx = compatCtx(ctx);
 	const logger = ctx.logger ?? console;
 	ctx.inject?.(['agents'], (owner) => installLifecycle(ctx, owner));
 	const dispatchRef = { fn: null }; // agent 工具在调用期才用到 dispatch，挂载时序无关
@@ -4534,4 +4661,4 @@ export function apply(ctx) {
 	// 环境变量（见 resolvePolicy）与代码默认值驱动，功能完整。
 }
 
-export { name, inject, CHANNEL, projectKey, encodeSegment, sessionDir, artifactPath, generationLogFilename, parseGenerationLogFilename, listGenerationArtifacts, findHighestArtifact, preferredArtifactName, persistenceCapabilities, createPersistenceAdapter, storageDiagnostics, inspectMovePlan, moveDir, stashBackup, verifyRelocatedArtifact, deleteSessionToTrash, moveSession, moveSessionEntry, validId, SCAN_MAX_ITEMS, POLICY_DEFAULTS, resolvePolicy, verifyStorageLayout, rawRecordSessionIds, historyLimit, backupKeep, batchLimit, repointLimit, scanLimit, cleanupDays, Config, POLICY_FIELDS, buildConfig, attachConfig, repointWorkspace, assertNoResidentWriter, listPersistenceHeaders };
+export { name, inject, CHANNEL, projectKey, encodeSegment, sessionDir, artifactPath, generationLogFilename, parseGenerationLogFilename, listGenerationArtifacts, findHighestArtifact, preferredArtifactName, persistenceCapabilities, createPersistenceAdapter, storageDiagnostics, inspectMovePlan, moveDir, stashBackup, verifyRelocatedArtifact, deleteSessionToTrash, moveSession, moveSessionEntry, validId, SCAN_MAX_ITEMS, POLICY_DEFAULTS, resolvePolicy, verifyStorageLayout, rawRecordSessionIds, historyLimit, backupKeep, batchLimit, repointLimit, scanLimit, cleanupDays, Config, POLICY_FIELDS, buildConfig, attachConfig, repointWorkspace, assertNoResidentWriter, listPersistenceHeaders, workspacePathOf };

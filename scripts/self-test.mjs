@@ -10,7 +10,7 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 // 临时工作区必须放在插件包外：插件自身目录永不参与整理（SELF_ROOT）
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tidy-test-'));
 process.env.DSH_HOME = path.join(TMP, 'home');
-const { _internals, shortId, sanitizeName, folderNameFor } = await import('../lib/index.js');
+const { _internals, shortId, sanitizeName, folderNameFor, apply: pluginApply, CHANNEL: PLUGIN_CHANNEL } = await import('../lib/index.js');
 
 let failures = 0;
 function check(label, condition, extra) {
@@ -1421,6 +1421,119 @@ async function main() {
 	await _internals.runTidy(onlyCtx, { preview: false });
 	check('根部空壳目录被清掉', !fs.existsSync(onlyDir), fs.readdirSync(onlyWs));
 
+	console.log('DSH v3 工作区（path 迁入 environments）端到端');
+	const v3WsA = path.join(TMP, 'v3ws-alpha');
+	const v3WsB = path.join(TMP, 'v3ws-beta');
+	await write(path.join(v3WsA, 'marker-a.txt'), 'alpha');
+	await write(path.join(v3WsB, 'marker-b.txt'), 'beta');
+	const v3Handlers = new Map();
+	const v3Tools = new Map();
+	const v3Disposers = [];
+	const v3Logs = [];
+	const v3EnvCalls = [];
+	const v3Envs = new Map();
+	const v3Entities = [
+		{ id: 'ws-v3-alpha', title: 'V3 甲', dir: v3WsA },
+		{ id: 'ws-v3-beta', title: 'V3 乙', dir: v3WsB }
+	].map((ws) => {
+		const envId = 'env-' + ws.id;
+		v3Envs.set(envId, { id: envId, resources: [{ kind: 'dir', path: ws.dir }], createdAt: 1, updatedAt: 1 });
+		const record = { id: ws.id, title: ws.title, defaultEnvironmentId: envId, sessionIds: [] };
+		return {
+			id: ws.id,
+			record,
+			defaultEnvironmentId: envId,
+			get title() { return record.title; },
+			get sessionIds() { return record.sessionIds; },
+			async setTitle(name) { record.title = name; },
+			async mutate(fn) {
+				const next = fn({ ...record });
+				if ('path' in next) throw new Error('workspace ' + ws.id + ' still has its version 2 record');
+				Object.assign(record, next);
+			},
+			async attachSession(id) { if (!record.sessionIds.includes(id)) record.sessionIds.push(id); },
+			async detachSession(id) { record.sessionIds = record.sessionIds.filter((item) => item !== id); }
+		};
+	});
+	const v3Registry = {
+		headers: new Map(),
+		archivedSessionIds: new Set(),
+		list: () => v3Entities,
+		get: (id) => v3Entities.find((item) => item.id === id),
+		environments: {
+			get: (id) => v3Envs.get(id),
+			mainDirectory: (id) => v3Envs.get(id)?.resources?.[0]?.path,
+			async setResources(id, resources) {
+				if (!Array.isArray(resources) || resources.length === 0) throw new Error('resources must be non-empty');
+				for (const resource of resources) {
+					if (resource?.kind !== 'dir' || typeof resource.path !== 'string' || !fs.existsSync(resource.path)) throw new Error('invalid environment resource: ' + JSON.stringify(resource));
+				}
+				const env = v3Envs.get(id);
+				if (!env) throw new Error('unknown environment ' + id);
+				v3EnvCalls.push({ id, resources: resources.map((item) => ({ ...item })) });
+				env.resources = resources.map((item) => ({ ...item }));
+			}
+		}
+	};
+	const v3Persistence = { root: path.join(process.env.DSH_HOME, 'sessions'), compression: 'zstd', list: async () => [], tracker: new Map() };
+	const v3Ctx = {
+		workspaceRegistry: v3Registry,
+		sessionPersistence: v3Persistence,
+		connection: { rpc: { handle(channel, dispatch) { v3Handlers.set(channel, dispatch); return () => {}; } } },
+		webServer: {},
+		tools: { register(tool) { v3Tools.set(tool.name, tool); } },
+		get(key) { return this[key]; },
+		inject(deps, cb) { if (deps.length === 1 && deps[0] === 'agents') return () => {}; cb(v3Ctx); return () => {}; },
+		on() { return () => {}; },
+		effect(fn) { const dispose = fn(); if (typeof dispose === 'function') v3Disposers.push(dispose); return dispose; },
+		logger: { info() {}, warn(...args) { v3Logs.push(args.join(' ')); }, error(...args) { v3Logs.push(args.join(' ')); }, debug() {} }
+	};
+	const undefinedPaths = (value, base = '$', seen = new Set(), found = []) => {
+		if (value === null || typeof value !== 'object') return found;
+		if (seen.has(value)) return found;
+		seen.add(value);
+		if (Array.isArray(value)) { value.forEach((item, index) => undefinedPaths(item, base + '[' + index + ']', seen, found)); return found; }
+		for (const key of Object.keys(value)) {
+			if (value[key] === undefined) found.push(base + '.' + key);
+			else undefinedPaths(value[key], base + '.' + key, seen, found);
+		}
+		return found;
+	};
+	try {
+		pluginApply(v3Ctx);
+		const tidy = v3Handlers.get(PLUGIN_CHANNEL);
+		const mover = v3Handlers.get('/workspace-mover');
+		check('v3 注册表下挂载出两个 RPC 通道', typeof tidy === 'function' && typeof mover === 'function', [...v3Handlers.keys()]);
+		check('v3 注册表下 mover_list_sessions 工具已注册', v3Tools.has('mover_list_sessions'), [...v3Tools.keys()]);
+
+		const v3List = await tidy('tidy.workspaceList', {});
+		check('v3 注册表下 tidy.workspaceList 列出工作区', v3List?.ok === true && v3List.value?.items?.length === 2, v3List);
+		check('v3 注册表下 tidy.workspaceList 的 path 来自 environments', v3List?.value?.items?.some((item) => item.workspaceId === 'ws-v3-alpha' && item.path === v3WsA) && v3List?.value?.items?.some((item) => item.workspaceId === 'ws-v3-beta' && item.path === v3WsB), v3List?.value?.items);
+		check('tidy.workspaceList 返回值无显式 undefined', undefinedPaths(v3List).length === 0, undefinedPaths(v3List));
+
+		const v3MoverList = await mover('mover.workspaces', {});
+		check('v3 注册表下 mover.workspaces 返回工作区且 path 正确', v3MoverList?.ok === true && v3MoverList.value?.items?.length === 2 && v3MoverList.value.items.every((item) => typeof item.path === 'string' && item.path.length > 0), v3MoverList);
+		check('mover.workspaces 返回值无显式 undefined（原 lossless JSON 报错点）', undefinedPaths(v3MoverList).length === 0, undefinedPaths(v3MoverList));
+
+		const v3Tool = await v3Tools.get('mover_list_sessions').execute({}, {});
+		check('mover_list_sessions 在 v3 注册表下返回工作区', Array.isArray(v3Tool?.workspaces) && v3Tool.workspaces.length === 2 && v3Tool.workspaces.some((item) => item.workspaceId === 'ws-v3-alpha' && item.path === v3WsA), v3Tool);
+		check('mover_list_sessions 输出无显式 undefined（原 ToolCallError）', undefinedPaths(v3Tool).length === 0, undefinedPaths(v3Tool));
+
+		const v3Dry = await tidy('tidy.workspaceRename', { workspaceId: 'ws-v3-alpha', newName: 'v3ws-alpha-renamed', dryRun: true });
+		check('v3 工作区改名预检成功且不动目录/注册表', v3Dry?.ok === true && v3Dry.value?.dryRun === true && v3Dry.value.to === path.join(TMP, 'v3ws-alpha-renamed') && fs.existsSync(v3WsA) && v3EnvCalls.length === 0, v3Dry);
+		const v3Rename = await tidy('tidy.workspaceRename', { workspaceId: 'ws-v3-alpha', newName: 'v3ws-alpha-renamed', confirm: true });
+		const v3RenamedDir = path.join(TMP, 'v3ws-alpha-renamed');
+		check('v3 工作区改名完成并回写注册表路径', v3Rename?.ok === true && v3Rename.value?.pathOk === true, v3Rename);
+		check('v3 改名后旧目录消失、新目录与文件保留', !fs.existsSync(v3WsA) && fs.existsSync(path.join(v3RenamedDir, 'marker-a.txt')), fs.readdirSync(TMP));
+		const v3EnvAfter = v3Envs.get('env-ws-v3-alpha');
+		check('v3 改名走 environments.setResources（而非写 v2 record.path）', v3EnvCalls.length === 1 && v3EnvCalls[0].id === 'env-ws-v3-alpha' && v3EnvCalls[0].resources[0]?.kind === 'dir' && path.basename(v3EnvCalls[0].resources[0].path) === 'v3ws-alpha-renamed', v3EnvCalls);
+		check('v3 environments 主目录指向新目录', fs.realpathSync(v3EnvAfter.resources[0].path) === fs.realpathSync(v3RenamedDir), v3EnvAfter.resources);
+		const v3ListAfter = await tidy('tidy.workspaceList', {});
+		check('v3 改名后工作区列表显示新路径', v3ListAfter?.ok === true && v3ListAfter.value.items.some((item) => item.workspaceId === 'ws-v3-alpha' && item.path === v3EnvAfter.resources[0].path), v3ListAfter?.value?.items);
+	} finally {
+		for (const dispose of v3Disposers.reverse()) { try { dispose(); } catch { /* ignore */ } }
+	}
+	check('v3 挂载/改名期间无警告日志', v3Logs.length === 0, v3Logs);
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));
 
