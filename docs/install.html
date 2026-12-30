@@ -161,10 +161,11 @@ brew install gh</pre></div>
     <p>完全退出 DSH（<code>⌘Q</code>）再重新打开 —— 插件在启动时加载。然后按下面清单核对：</p>
     <table>
       <tr><th>检查点什么</th><th>期望结果</th></tr>
-      <tr><td>设置页左栏</td><td>多出「<b>会话整理</b>」菜单项 <span class="ok">✓</span></td></tr>
+      <tr><td>设置页左栏</td><td>只多出一个「<b>会话与工作区</b>」菜单项 <span class="ok">✓</span></td></tr>
+      <tr><td>点开「会话与工作区」</td><td>顶部有「<b>会话整理 / 会话修复 / 工作区改名</b>」三个标签页，默认停在会话整理 <span class="ok">✓</span></td></tr>
       <tr><td>侧边栏「工作区」标题右侧</td><td>出现「<b>整理</b>」按钮 <span class="ok">✓</span></td></tr>
       <tr><td>对 agent 说「跑一下 mover_doctor」</td><td>返回 <code>fail: 0</code>，几个工作区列出来 <span class="ok">✓</span></td></tr>
-      <tr><td>打开「设置 → 会话整理」</td><td>面板自动整理一次，右下角浮窗显示进度 <span class="ok">✓</span></td></tr>
+      <tr><td>打开「设置 → 会话与工作区」</td><td>默认「会话整理」标签页自动整理一次，右下角浮窗显示进度 <span class="ok">✓</span></td></tr>
     </table>
     <div class="note warn">如果设置页出现<strong>两个</strong>「会话整理」，说明这台机器还装着原来的 <code>dsh-workspace-mover</code>：把它禁用即可（能力已并入本插件，不冲突但不能同时启用）。</div>
   </div>
@@ -174,7 +175,7 @@ brew install gh</pre></div>
   <div class="step"><div class="num">4</div><h2>日常使用<small>装好之后怎么用</small></h2></div>
   <div class="body">
     <div class="grid">
-      <div class="tile"><h4>整理文件</h4><p>点侧边栏「工作区」旁的 <span class="k">整理</span>，或在「设置 → 会话整理」里点「立即整理」。</p></div>
+      <div class="tile"><h4>整理文件</h4><p>点侧边栏「工作区」旁的 <span class="k">整理</span>，或在「设置 → 会话与工作区 → 会话整理」里点「立即整理」。</p></div>
       <div class="tile"><h4>清理已归档</h4><p>浮窗会询问是否删除已归档会话；删除是移入 <span class="k">~/.dsh/.tidy-trash/</span>，可回退。</p></div>
       <div class="tile"><h4>跨工作区迁移</h4><p>在左侧会话列表把会话拖到别的工作区；归档夹会跟着搬、名字对齐、日志路径自动改写。</p></div>
       <div class="tile"><h4>会话里点开文件</h4><p>文件是真实移动的，工作区不留符号链接；会话日志里的旧路径会被改写到归档位置。</p></div>
@@ -212,8 +213,8 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
     <details><summary>装完没看到入口</summary><div class="inner">
       1) 确认是<b>完全退出</b> DSH 再打开，不只是关窗口；2) 看当前 profile（<code>~/.dsh/profiles/desktop</code>，旧版为 <code>web</code>）里 <code>package.json</code> 的 <code>dependencies</code> 里有 <code>dsh-session-tidy</code>、<code>dsh.profile.bundles</code> 里也有它；3) 在设置 → 插件里确认它处于启用状态。
     </div></details>
-    <details><summary>两个「会话整理」入口</summary><div class="inner">
-      原 <code>dsh-workspace-mover</code> 还在。它的能力已经并入本插件，禁用即可：<code>plugin_manager { action: "set_plugin", target: "include:workspace-mover", enabled: false }</code>。
+    <details><summary>设置页出现多个入口（「会话整理」/「工作区改名」等）</summary><div class="inner">
+      多半是旧版插件或原 <code>dsh-workspace-mover</code> 还在。新版只在设置页留一个「会话与工作区」入口，里面分「会话整理 / 会话修复 / 工作区改名」三个标签页。升级到新版并禁用旧插件即可：<code>plugin_manager { action: "set_plugin", target: "include:workspace-mover", enabled: false }</code>。
     </div></details>
     <details><summary>整理时需要审批吗</summary><div class="inner">
       只有当所有工作区都在 <code>~/AI</code> 下时才免审批；有工作区在别处时，agent 工具会走一次审批。面板上手动点按钮本来就无需审批。
@@ -229,7 +230,7 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
 
 <footer>
   仓库 <a href="https://github.com/8ryan/dsh-session-tidy">8ryan/dsh-session-tidy</a> ·
-  安装脚本 <code>install.sh</code> · 版本 0.9.30 · 更新于 2026-12-30
+  安装脚本 <code>install.sh</code> · 版本 0.9.31 · 更新于 2026-12-30
 </footer>
 
 </div>

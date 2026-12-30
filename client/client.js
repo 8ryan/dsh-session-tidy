@@ -333,6 +333,7 @@ window.__ModuleLoader__.load({
 			var disabled = busy || state.loading;
 
 			var embedded = props && props.embedded === true;
+			var hideTitle = props && props.hideTitle === true;
 			var wrapStyle = embedded ? Object.assign({}, styles.wrap, { height: "auto", background: "transparent" }) : styles.wrap;
 			var headStyle = embedded ? Object.assign({}, styles.head, { padding: "0 0 6px", borderBottom: "none" }) : styles.head;
 			var toolbarStyle = embedded ? Object.assign({}, styles.toolbar, { padding: "8px 0 0" }) : styles.toolbar;
@@ -340,8 +341,8 @@ window.__ModuleLoader__.load({
 
 			return h("div", { style: wrapStyle }, [
 				h("div", { key: "head", style: headStyle }, [
-					h("span", { key: "t", style: styles.title }, "会话整理"),
-					h("span", { key: "h", style: styles.hint }, busy ? "正在整理…" : result ? (result.mode === "preview" ? "预览结果" : "已整理") : "把会话产物归到「会话名-8位ID」文件夹"),
+					hideTitle ? null : h("span", { key: "t", style: styles.title }, "会话整理"),
+					h("span", { key: "h", style: hideTitle ? Object.assign({}, styles.hint, { marginRight: "auto" }) : styles.hint }, busy ? "正在整理…" : result ? (result.mode === "preview" ? "预览结果" : "已整理") : "把会话产物归到「会话名-8位ID」文件夹"),
 					state.status && state.status.pluginVersion
 						? h("span", { key: "v", style: styles.meta }, "v" + state.status.pluginVersion)
 						: null,
@@ -429,7 +430,19 @@ window.__ModuleLoader__.load({
 			'.dsh-tidy-actions{margin-top:10px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}',
 			'.dsh-tidy-actions button{font-size:12px;line-height:22px;padding:0 10px;border-radius:6px;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}',
 			'.dsh-tidy-actions button.primary{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent);font-weight:600}',
-			'.dsh-tidy-actions button.danger{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);background:transparent;font-weight:600}'
+			'.dsh-tidy-actions button.danger{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);background:transparent;font-weight:600}',
+			'.swp{display:flex;flex-direction:column;gap:14px;width:100%;max-width:1120px;box-sizing:border-box;color:var(--dsw-alias-label-primary)}',
+			'.swp-head{display:flex;flex-direction:column;align-items:flex-start;gap:8px}',
+			'.swp-title{margin:0;font-size:16px;line-height:22px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+			'.swp-sub{font-size:12.5px;line-height:19px;color:var(--dsw-alias-label-secondary)}',
+			'.swp-tabs{display:inline-flex;align-items:center;gap:2px;max-width:100%;margin-top:4px;padding:3px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-radius:10px;background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.04));box-sizing:border-box}',
+			'.swp-tab{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;line-height:20px;padding:6px 16px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background .15s ease,color .15s ease,box-shadow .15s ease}',
+			'.swp-tab:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
+			'.swp-tab[aria-selected="true"]{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}',
+			'.swp-tab[aria-selected="true"]:hover{background:var(--dsw-alias-bg-layer-1,#fff)}',
+			'.swp-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4176e6);outline-offset:1px}',
+			'.swp-pane{padding:14px 16px 16px;border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));border-radius:14px;background:var(--dsw-alias-bg-layer-1,#fff);box-sizing:border-box}',
+			'.swp-pane[hidden]{display:none!important}'
 		].join("\n");
 
 		function formatBytes(bytes) {
@@ -742,6 +755,10 @@ window.__ModuleLoader__.load({
 
 			const STRINGS = {
 				zh: {
+					hubTitle: "会话与工作区",
+					hubSubtitle: "整理会话产物、修复消失的会话、给工作区改名，都在这里完成。",
+					tidySection: "会话整理",
+					hubUnavailable: "会话修复模块未能加载，请刷新页面或重启应用后重试。",
 					confirmTitle: "跨工作区移动会话",
 					target: "目标工作区",
 					session: "会话",
@@ -965,6 +982,10 @@ window.__ModuleLoader__.load({
 					renameOpenNote: "改名期间工作区必须没有打开或运行的会话。"
 				},
 				en: {
+					hubTitle: "Sessions & workspaces",
+					hubSubtitle: "Tidy session outputs, recover missing sessions, and rename workspaces — all in one panel.",
+					tidySection: "Tidy sessions",
+					hubUnavailable: "Session repair could not be loaded. Refresh the page or restart the app and try again.",
 					confirmTitle: "Move session across workspaces",
 					target: "Target workspace",
 					session: "Session",
@@ -1713,7 +1734,7 @@ window.__ModuleLoader__.load({
 				return h("div", { className: "wsm-caption" }, text, help ? h(HelpDot, { text: help }) : null);
 			}
 
-			function RescuePanel({ rpcCall, ctx }) {
+			function RescuePanel({ rpcCall, ctx, hideTitle }) {
 				const [scan, setScan] = useState(null);
 				const [workspaces, setWorkspaces] = useState([]);
 				const [audit, setAudit] = useState(null);
@@ -2370,9 +2391,10 @@ window.__ModuleLoader__.load({
 				].filter(([k]) => (counts[k] ?? 0) > 0).map(([k, label]) => `${label} ${counts[k]}`);
 
 				return h("div", { className: "wsm-panel" },
-					h("h3", null, t("rescueTitle"), " ", h(HelpDot, { text: t("rescueDetail") })),
+					hideTitle ? null : h("h3", null, t("rescueTitle"), " ", h(HelpDot, { text: t("rescueDetail") })),
 					h("div", { style: { fontSize: "12.5px", lineHeight: "19px", color: "var(--dsw-alias-label-secondary,#666)" } },
-						t("rescueShort")),
+						t("rescueShort"),
+						hideTitle ? h(React.Fragment, null, " ", h(HelpDot, { text: t("rescueDetail") })) : null),
 					h("div", { className: "wsm-scanrow" },
 						h("button", { className: "wsm-btn small primary", disabled: busy, onClick: () => void runScan() }, busy ? t("scanning") : t("scan")),
 						h("button", { className: "wsm-btn small", disabled: busy, onClick: () => void repairAll() }, t("repairAllBtn")),
@@ -2611,17 +2633,6 @@ window.__ModuleLoader__.load({
 				);
 			}
 
-			function registerRescuePanel(ctx, rpcCall) {
-				// 宿主无槽位系统时静默跳过（拖拽功能不受影响）
-				if (typeof ctx.slots?.inject !== "function" || typeof ctx.slots?.register !== "function") return;
-				ctx.slots.inject("settings.section", () => ctx.slots.register({
-					name: "settings.section",
-					id: "workspace-mover-rescue",
-					order: 60,
-					label: () => t("rescueSection"),
-					inject: () => ({ rpcCall, ctx })
-				}, RescuePanel));
-			}
 			//#endregion
 
 			// slots：设置页「会话救援」面板需要；未注入时访问 ctx.slots 会被宿主拒绝
@@ -2630,9 +2641,10 @@ window.__ModuleLoader__.load({
 			// 同一 bundle 被重复装载时（宿主热重载/重组）防止叠加实例。
 			// 前一个实例在 teardown 里把它复位，因此"装载→卸载→再装载"仍能正常工作。
 			let applied = false;
+			let current = null;
 
 			function apply(ctx) {
-				if (applied) return;
+				if (applied) return current;
 				applied = true;
 				let active = true;
 				const viewLifetime = new AbortController();
@@ -3420,7 +3432,8 @@ window.__ModuleLoader__.load({
 					};
 				} catch { /* ignore */ }
 
-				registerRescuePanel(ctx, rpcCall);
+				// 设置页入口由外层统一注册；这里只把运行时交给统一面板渲染。
+				current = { ctx: ctx, rpcCall: rpcCall, Panel: RescuePanel };
 
 				// teardown：宿主废弃本 fiber（桌面版热重载 / 客户端重组）时释放全部监听器。
 				// 没有这一步，重新装载会叠加第二份监听器，且旧闭包连同 pickedRows /
@@ -3430,18 +3443,21 @@ window.__ModuleLoader__.load({
 						active = false;
 						viewLifetime.abort();
 						applied = false;
+						current = null;
 						for (const dispose of disposers.splice(0)) {
 							try { dispose(); } catch { /* 单个失败不影响其余 */ }
 						}
 						try { if (window.__wsmDebug && priorDebug === undefined) delete window.__wsmDebug; } catch { /* ignore */ }
 					}, "workspace-mover: client listeners");
 				}
+				return current;
 			}
 			return { inject: inject, apply: apply, t: t };
 		}
 
 		function WorkspaceRenamePanel(props) {
 			var rpcCall = props.rpcCall;
+			var hideTitle = props && props.hideTitle === true;
 			var useState = React.useState;
 			var useEffect = React.useEffect;
 			var itemsState = useState([]);
@@ -3570,7 +3586,7 @@ window.__ModuleLoader__.load({
 				}
 			}
 			return h("div", { className: "wsm-panel" },
-				h("h3", null, t("renameSection")),
+				hideTitle ? null : h("h3", null, t("renameSection")),
 				h("div", { className: "wsm-note" }, t("renameHelp")),
 				items.length === 0
 					? h("div", { className: "wsm-note" }, t("renameNoWorkspaces"))
@@ -3585,34 +3601,124 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function apply(ctx) {
+		var HUB_TABS = [
+			{ id: "tidy", labelKey: "tidySection" },
+			{ id: "repair", labelKey: "rescueSection" },
+			{ id: "rename", labelKey: "renameSection" }
+		];
+
+		// 设置页唯一入口：标题 + 分段标签 + 三块功能面板。
+		// 子面板首次切到时才挂载，之后保持挂载只切换显隐，避免重复初始化或再次自动整理。
+		function SessionWorkspacePanel(props) {
+			var rpcCall = props.rpcCall;
+			var rawRpcCall = props.rawRpcCall;
+			var moverRuntime = props.moverRuntime;
+			var moverError = props.moverError || "";
+			var viewState = React.useState({ tab: "tidy", visited: { tidy: true } });
+			var view = viewState[0];
+			var setView = viewState[1];
+
+			var selectTab = function (id) {
+				setView(function (prev) {
+					if (prev.visited[id]) return prev.tab === id ? prev : { tab: id, visited: prev.visited };
+					var visited = Object.assign({}, prev.visited);
+					visited[id] = true;
+					return { tab: id, visited: visited };
+				});
+			};
+
+			var onTabKeyDown = function (event, index) {
+				var delta = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+				if (!delta) return;
+				event.preventDefault();
+				var nextIndex = (index + delta + HUB_TABS.length) % HUB_TABS.length;
+				selectTab(HUB_TABS[nextIndex].id);
+				var container = event.currentTarget.parentElement;
+				var buttons = container ? container.querySelectorAll('[role="tab"]') : [];
+				if (buttons && buttons[nextIndex] && typeof buttons[nextIndex].focus === "function") buttons[nextIndex].focus();
+			};
+
+			var tabs = HUB_TABS.map(function (tab, index) {
+				var active = view.tab === tab.id;
+				return h("button", {
+					key: tab.id,
+					id: PANEL_ID + "-tab-" + tab.id,
+					type: "button",
+					role: "tab",
+					className: "swp-tab",
+					"aria-selected": active ? "true" : "false",
+					"aria-controls": PANEL_ID + "-panel-" + tab.id,
+					tabIndex: active ? 0 : -1,
+					onClick: function () { selectTab(tab.id); },
+					onKeyDown: function (event) { onTabKeyDown(event, index); }
+				}, t(tab.labelKey));
+			});
+
+			var panes = [
+				{
+					id: "tidy",
+					content: view.visited.tidy ? h(TidyPanel, { rpcCall: rpcCall, embedded: true, hideTitle: true }) : null
+				},
+				{
+					id: "repair",
+					content: view.visited.repair
+						? (moverRuntime && moverRuntime.Panel
+							? h(moverRuntime.Panel, { rpcCall: moverRuntime.rpcCall, ctx: moverRuntime.ctx, hideTitle: true })
+							: h("div", { className: "wsm-note" }, t("hubUnavailable") + (moverError ? " — " + moverError : "")))
+						: null
+				},
+				{
+					id: "rename",
+					content: view.visited.rename ? h(WorkspaceRenamePanel, { rpcCall: rawRpcCall, hideTitle: true }) : null
+				}
+			];
+
+			return h("div", { className: "swp" }, [
+				h("div", { key: "head", className: "swp-head" }, [
+					h("h2", { key: "title", className: "swp-title" }, t("hubTitle")),
+					h("div", { key: "sub", className: "swp-sub" }, t("hubSubtitle")),
+					h("div", { key: "tabs", className: "swp-tabs", role: "tablist", "aria-label": t("hubTitle") }, tabs)
+				]),
+				h("div", { key: "panes", className: "swp-panes" }, panes.map(function (pane) {
+					var active = view.tab === pane.id;
+					return h("div", {
+						key: pane.id,
+						id: PANEL_ID + "-panel-" + pane.id,
+						role: "tabpanel",
+						"aria-labelledby": PANEL_ID + "-tab-" + pane.id,
+						className: "swp-pane",
+						hidden: !active
+					}, pane.content);
+				}))
+			]);
+		}
+
+		function apply(ctx, moverRuntime, moverError) {
 			var connection = ctx.connection;
 			var rpcCall = makeRpc(connection);
 			var rawRpcCall = async function (endpoint, payload) {
 				return await connection.rpc.call(CHANNEL, endpoint, payload || {});
 			};
+			try { ensureTidyCss(); } catch (err) { /* 样式注入失败不影响注册 */ }
 
-			// 设置页左侧菜单项「会话整理」
+			// 设置页左侧只注册一个入口：会话整理 / 会话修复 / 工作区改名 都在统一面板内
 			ctx.slots.inject(SETTINGS_SLOT, function () {
 				return ctx.slots.register({
 					name: SETTINGS_SLOT,
 					id: PANEL_ID,
 					order: 60,
-					label: "会话整理",
+					label: t("hubTitle"),
 					registrant: PANEL_ID
-				}, function () { return h(TidyPanel, { rpcCall: rpcCall, embedded: true }); });
+				}, function () {
+					return h(SessionWorkspacePanel, {
+						rpcCall: rpcCall,
+						rawRpcCall: rawRpcCall,
+						moverRuntime: moverRuntime,
+						moverError: moverError
+					});
+				});
 			});
 
-			// 设置页「工作区改名」：安全改名/移动工作区文件夹
-			ctx.slots.inject(SETTINGS_SLOT, function () {
-				return ctx.slots.register({
-					name: SETTINGS_SLOT,
-					id: "workspace-rename",
-					order: 62,
-					label: t("renameSection"),
-					registrant: "workspace-rename"
-				}, function () { return h(WorkspaceRenamePanel, { rpcCall: rawRpcCall }); });
-			});
 
 			// 工作区标题旁的「整理」按钮 + 右下角进度浮窗
 			try {
@@ -3635,12 +3741,15 @@ window.__ModuleLoader__.load({
 		inject = inject.concat(mover.inject.filter(function (key) { return inject.indexOf(key) < 0; }));
 		var applyTidy = apply;
 		apply = function (ctx) {
-			applyTidy(ctx);
+			var moverRuntime = null;
+			var moverError = "";
 			try {
-				mover.apply(ctx);
+				moverRuntime = mover.apply(ctx);
 			} catch (err) {
+				moverError = String((err && err.message) || err);
 				if (typeof console !== "undefined" && console.error) console.error("[session-tidy] workspace mover mount failed", err);
 			}
+			applyTidy(ctx, moverRuntime, moverError);
 		};
 
 		var plugin = { inject: inject, apply: apply };
