@@ -1333,16 +1333,20 @@ async function main() {
 	await write(ovFinal, 'print(2)');
 	const ovBase = Date.now() - 60000;
 	await fsp.utimes(ovFinal, new Date(ovBase + 30), new Date(ovBase + 30));
+	// 归属逻辑取 mtime 与 birthtime 的较大者作为文件出现时间。macOS 的 utimes 会把 birthtime 一起改掉，
+	// Linux 则不会，所以以真实 stat 结果为准安排会话时间，避免测试依赖平台行为。
+	const ovStat = await fsp.stat(ovFinal);
+	const ovAppear = Math.max(ovStat.mtimeMs, ovStat.birthtimeMs);
 	const ovEvents = {
-		[ovOldSession]: { cwd: ovWs, revision: 'o1', createdAt: ovBase - 3600000 - 1000, events: [
+		[ovOldSession]: { cwd: ovWs, revision: 'o1', createdAt: ovAppear - 3600000 - 1000, events: [
 			{ type: 'session', cwd: ovWs },
 			{ type: 'session/title', seq: 0, data: { title: '很早以前' } },
-			toolCall(1, 'bash', { command: `ls -la "${ovWork}"` }, ovBase - 3600000)
+			toolCall(1, 'bash', { command: `ls -la "${ovWork}"` }, ovAppear - 3600000)
 		] },
-		[ovNewSession]: { cwd: ovWs, revision: 'n1', createdAt: ovBase - 5000, events: [
+		[ovNewSession]: { cwd: ovWs, revision: 'n1', createdAt: ovAppear - 5000, events: [
 			{ type: 'session', cwd: ovWs },
 			{ type: 'session/title', seq: 0, data: { title: '最近构建' } },
-			toolCall(1, 'bash', { command: 'node build.js' }, ovBase + 25)
+			toolCall(1, 'bash', { command: 'node build.js' }, ovAppear - 1000)
 		] }
 	};
 	for (const [id, def] of Object.entries(ovEvents)) await writeSessionLog(id, def.events);

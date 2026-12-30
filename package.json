@@ -1,8 +1,8 @@
 {
 	"name": "dsh-session-tidy",
-	"version": "0.9.33",
+	"version": "0.9.34",
 	"author": "8ryan",
-	"description": "一个插件做两件事：① 一键把各会话写出的临时/输出文件整理进「会话名-8位会话ID」文件夹（真实移动 + 会话日志改写）；② 并入 workspace mover：跨工作区拖拽/批量迁移会话、工作区搬家向导、孤儿会话救援。",
+	"description": "DSH 插件：把会话写出的文件整理进会话归档夹，并内置跨工作区迁移、工作区改名与会话修复。",
 	"type": "module",
 	"main": "lib/index.js",
 	"exports": {
@@ -16,8 +16,7 @@
 		"cordis.patch.yml",
 		"README.md",
 		"vendor",
-		"install.sh",
-		"docs"
+		"install.sh"
 	],
 	"keywords": [
 		"deepseek-harness",
