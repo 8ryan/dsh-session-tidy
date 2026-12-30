@@ -106,7 +106,7 @@
 <section>
   <div class="step"><div class="num">0</div><h2>安装前准备<small>确认这 4 项都满足</small></h2></div>
   <div class="body">
-    <div class="check"><div class="box"></div><span>这台电脑已装 DSH NEXT，并且<strong>至少启动过一次</strong><em>脚本要写入 <code>~/.dsh/profiles/web</code>；没启动过就没有这个目录</em></span></div>
+    <div class="check"><div class="box"></div><span>这台电脑已装 DeepSeek Harness（DSH），并且<strong>至少启动过一次</strong><em>脚本自动写入 <code>~/.dsh/profiles/desktop</code>（旧版则用 <code>web</code>）；没启动过就没有这个目录</em></span></div>
     <div class="check"><div class="box"></div><span>能访问 <strong>github.com</strong><em>仓库已公开，克隆无需登录</em></span></div>
     <div class="check"><div class="box"></div><span>有终端（Terminal / iTerm）和网络<em>需要访问 github.com 与 npm 源</em></span></div>
     <div class="check"><div class="box"></div><span>不需要另外装 Node / pnpm<em>脚本会用 DSH 自带的运行时（<code>~/.dsh/dsh-runtimes/.../pnpm</code>）</em></span></div>
@@ -143,7 +143,7 @@ brew install gh</pre></div>
     <p>脚本会依次做这些事，每一步都有输出：</p>
     <table>
       <tr><th>步骤</th><th>动作</th><th>可回滚？</th></tr>
-      <tr><td>1</td><td>检查 <code>git</code> / <code>python3</code> / <code>~/.dsh/profiles/web</code></td><td>只读</td></tr>
+      <tr><td>1</td><td>检查 <code>git</code> / <code>python3</code> / <code>~/.dsh/profiles/desktop</code>（或 <code>web</code>）</td><td>只读</td></tr>
       <tr><td>2</td><td>把仓库克隆到 <code>~/DSH-plugins/dsh-session-tidy</code>（已存在则 <code>git pull</code>）</td><td>删目录即可</td></tr>
       <tr><td>3</td><td>往 profile 的 <code>package.json</code> 写入 <code>link:</code> 依赖并加入 bundles</td><td>自动备份为 <code>package.json.bak-时间戳</code></td></tr>
       <tr><td>4</td><td>用 DSH 自带 pnpm 执行 <code>pnpm install</code></td><td>重装/删除 <code>node_modules</code> 即可</td></tr>
@@ -210,7 +210,7 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
       多半是网络/代理问题（要访问 npm 源）。重跑 <code>bash ~/DSH-plugins/dsh-session-tidy/install.sh</code> 即可，脚本是幂等的；报错整段发给 agent 排查。
     </div></details>
     <details><summary>装完没看到入口</summary><div class="inner">
-      1) 确认是<b>完全退出</b> DSH 再打开，不只是关窗口；2) 看 <code>~/.dsh/profiles/web/package.json</code> 的 <code>dependencies</code> 里有 <code>dsh-session-tidy</code>、<code>dsh.profile.bundles</code> 里也有它；3) 在设置 → 插件里确认它处于启用状态。
+      1) 确认是<b>完全退出</b> DSH 再打开，不只是关窗口；2) 看当前 profile（<code>~/.dsh/profiles/desktop</code>，旧版为 <code>web</code>）里 <code>package.json</code> 的 <code>dependencies</code> 里有 <code>dsh-session-tidy</code>、<code>dsh.profile.bundles</code> 里也有它；3) 在设置 → 插件里确认它处于启用状态。
     </div></details>
     <details><summary>两个「会话整理」入口</summary><div class="inner">
       原 <code>dsh-workspace-mover</code> 还在。它的能力已经并入本插件，禁用即可：<code>plugin_manager { action: "set_plugin", target: "include:workspace-mover", enabled: false }</code>。
@@ -229,7 +229,7 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
 
 <footer>
   仓库 <a href="https://github.com/8ryan/dsh-session-tidy">8ryan/dsh-session-tidy</a> ·
-  安装脚本 <code>install.sh</code> · 版本 0.7.2 · 更新于 2026-11-01
+  安装脚本 <code>install.sh</code> · 版本 0.9.29 · 更新于 2026-12-30
 </footer>
 
 </div>

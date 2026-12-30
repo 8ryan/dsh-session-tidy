@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
-import { scanFrames, readHeader, rewriteHeaderCwd } from '../vendor/mover/index.js';
+import { scanFrames, readHeader, rewriteHeaderCwd, compatRegistryForTest } from '../vendor/mover/index.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 // 临时工作区必须放在插件包外：插件自身目录永不参与整理（SELF_ROOT）
@@ -1555,6 +1555,11 @@ async function main() {
 		check('v3 environments 主目录指向新目录', fs.realpathSync(v3EnvAfter.resources[0].path) === fs.realpathSync(v3RenamedDir), v3EnvAfter.resources);
 		const v3ListAfter = await tidy('tidy.workspaceList', {});
 		check('v3 改名后工作区列表显示新路径', v3ListAfter?.ok === true && v3ListAfter.value.items.some((item) => item.workspaceId === 'ws-v3-alpha' && item.path === v3EnvAfter.resources[0].path), v3ListAfter?.value?.items);
+		let v3UnsupportedError = '';
+		try {
+			await compatRegistryForTest(v3Registry).get('ws-v3-beta').mutate((record) => ({ ...record, path: v3WsB, sessionIds: [...record.sessionIds, 'session-unsupported'] }));
+		} catch (err) { v3UnsupportedError = String(err?.message ?? err); }
+		check('v3 兼容层拒绝静默丢弃 path/title 以外的 mutate 字段', v3UnsupportedError.includes('sessionIds') && !v3Entities[1].record.sessionIds.includes('session-unsupported') && v3EnvCalls.length === 1, v3UnsupportedError);
 	} finally {
 		for (const dispose of v3Disposers.reverse()) { try { dispose(); } catch { /* ignore */ } }
 	}
@@ -1640,6 +1645,7 @@ async function main() {
 			const noTitleId = 'session-repair-00000005';
 			const subId = '11111111-1111-4111-8111-111111111111';
 			const otherId = 'session-repair-00000006';
+			const runningId = 'session-repair-00000007';
 			const headers = {
 				[existingId]: mkHeader(existingId, 1000),
 				[mergeId]: mkHeader(mergeId, 2000),
@@ -1647,7 +1653,8 @@ async function main() {
 				[unregId]: mkHeader(unregId, 4000),
 				[noTitleId]: mkHeader(noTitleId, 5000),
 				[subId]: mkHeader(subId, 6000, { parentSession: existingId, origin: 'subagent', delegationDepth: 1 }),
-				[otherId]: mkHeader(otherId, 7000, { cwd: otherPath })
+				[otherId]: mkHeader(otherId, 7000, { cwd: otherPath }),
+				[runningId]: mkHeader(runningId, 7500)
 			};
 			await writeCanonicalSessionLog(existingId, headers[existingId], [titleEvent(1, '既缺缓存标题')]);
 			await writeCanonicalSessionLog(mergeId, headers[mergeId], [titleEvent(2, '补齐空标题缓存')]);
@@ -1656,7 +1663,8 @@ async function main() {
 			await writeCanonicalSessionLog(noTitleId, headers[noTitleId], [{ type: 'turn/start', seq: 1, time: 1, data: {} }]);
 			await writeCanonicalSessionLog(subId, headers[subId], [titleEvent(5, '子会话标题')]);
 			await writeCanonicalSessionLog(otherId, headers[otherId], [titleEvent(6, '无匹配工作区')]);
-			const logsBefore = new Map([existingId, mergeId, validId, unregId, noTitleId, subId, otherId].map((id) => [id, fs.readFileSync(sessionLogFile(id))]));
+			await writeCanonicalSessionLog(runningId, headers[runningId], [{ type: 'turn/start', seq: 1, time: 1, data: {} }]);
+			const logsBefore = new Map([existingId, mergeId, validId, unregId, noTitleId, subId, otherId, runningId].map((id) => [id, fs.readFileSync(sessionLogFile(id))]));
 			const cacheMap = new Map([
 				[mergeId, { identity: { formatVersion: 4, createdAt: 2000, cwd: wsPath, isSeeded: false, inheritedEventCount: 0 }, rows: { plan: { ver: 1, seq: 1, val: { kept: true } }, title: { ver: 1, seq: 0, val: null } } }],
 				[validId, { identity: { formatVersion: 4, createdAt: 3000, cwd: wsPath, isSeeded: false, inheritedEventCount: 0 }, rows: { title: { ver: 1, seq: 3, val: '已有标题' } } }]
@@ -1670,25 +1678,26 @@ async function main() {
 					if (key === 'workspaceRegistry') return registry;
 					if (key === 'sessionPersistence') return { list: async () => Object.values(headers).map((header) => ({ header, revision: 1, sizeBytes: 1 })) };
 					if (key === 'sessionProjectionCache') return { table: cacheTable };
-					if (key === 'agents') return { get: () => undefined };
+					if (key === 'agents') return { get: (id) => (id === runningId ? { status: 'running' } : undefined) };
 					return undefined;
 				},
 				logger: { info() {}, warn() {} }
 			};
 			const dry = await _internals.repairSessionMetadata(ctx, { dryRun: true });
 			check('repair dryRun 报告 4 个缺标题（含无匹配工作区者）与 1 个未挂载会话且不写入', dry.dryRun === true && dry.summary.titlePlanned === 4 && dry.summary.titleRepaired === 0 && dry.summary.membershipPlanned === 1 && dry.summary.membershipAttached === 0 && cachePuts.length === 0 && !entity.record.sessionIds.includes(unregId), dry.summary);
+			check('repair dryRun 不把运行中的未挂载会话算作待挂载', !dry.membership.planned.some((item) => item.sessionId === runningId) && dry.membership.skipped.some((item) => item.sessionId === runningId && item.reason === 'running'), dry.membership);
 			const repairTool = _internals.createAgentTools(ctx).find((tool) => tool.name === 'workspace_session_tidy');
 			check('repair 工具暴露 repair 模式与 dryRun 参数', repairTool.parameters.properties.mode.enum.includes('repair') && repairTool.parameters.properties.dryRun?.type === 'boolean' && repairTool.description.includes('mode=repair'));
 			const toolDry = await repairTool.execute({ mode: 'repair' }, {});
 			check('repair 工具默认只读预览且返回 dryRun=true', toolDry.dryRun === true && toolDry.summary.titlePlanned === 4 && cachePuts.length === 0 && !entity.record.sessionIds.includes(unregId), toolDry.summary);
 			const applied = await _internals.repairSessionMetadata(ctx, { dryRun: false });
 			const titlesBySession = new Map(applied.titles.repaired.map((item) => [item.sessionId, item.title]));
-			check('repair apply 补齐 4 个标题并挂回未挂载会话', applied.summary.titleRepaired === 4 && applied.summary.titleFailed === 0 && applied.summary.membershipAttached === 1 && applied.summary.membershipFailed === 0 && entity.record.sessionIds.includes(unregId), applied.summary);
+			check('repair apply 补齐 4 个标题并挂回未挂载会话', applied.summary.titleRepaired === 4 && applied.summary.titleFailed === 0 && applied.summary.membershipAttached === 1 && applied.summary.membershipFailed === 0 && entity.record.sessionIds.includes(unregId) && !entity.record.sessionIds.includes(runningId) && applied.membership.skipped.some((item) => item.sessionId === runningId && item.reason === 'running'), applied.summary);
 			check('repair 标题来自日志最后一个 session/title 且身份与 seq 正确', titlesBySession.get(existingId) === '既缺缓存标题' && titlesBySession.get(mergeId) === '补齐空标题缓存' && titlesBySession.get(unregId) === '未挂载但缺标题' && cacheMap.get(existingId)?.identity?.formatVersion === 4 && cacheMap.get(existingId)?.identity?.createdAt === 1000 && cacheMap.get(existingId)?.rows?.title?.seq === 1 && cacheMap.get(existingId)?.rows?.title?.ver === 1, cacheMap.get(existingId));
 			check('repair 合并已有缓存记录并保留其他投影行', cacheMap.get(mergeId)?.rows?.plan?.val?.kept === true && cacheMap.get(mergeId)?.rows?.title?.val === '补齐空标题缓存' && cacheMap.get(mergeId)?.identity?.createdAt === 2000, cacheMap.get(mergeId));
 			check('repair 不覆盖已有非空标题缓存', cacheMap.get(validId)?.rows?.title?.val === '已有标题' && !cachePuts.includes(validId), cachePuts);
 			check('repair 不收无标题日志与子会话，无匹配工作区者只补标题不挂载', !cacheMap.has(noTitleId) && !cacheMap.has(subId) && cacheMap.get(otherId)?.rows?.title?.val === '无匹配工作区' && !entity.record.sessionIds.includes(otherId) && applied.membership.planned.length === 1, applied.membership.skipped);
-			check('repair 不改写会话日志且第二次执行幂等', [existingId, mergeId, validId, unregId, noTitleId, subId, otherId].every((id) => fs.readFileSync(sessionLogFile(id)).equals(logsBefore.get(id))) && (await _internals.repairSessionMetadata(ctx, { dryRun: false })).summary.titleRepaired === 0 && (await _internals.repairSessionMetadata(ctx, { dryRun: false })).summary.membershipAttached === 0);
+			check('repair 不改写会话日志且第二次执行幂等', [existingId, mergeId, validId, unregId, noTitleId, subId, otherId, runningId].every((id) => fs.readFileSync(sessionLogFile(id)).equals(logsBefore.get(id))) && (await _internals.repairSessionMetadata(ctx, { dryRun: false })).summary.titleRepaired === 0 && (await _internals.repairSessionMetadata(ctx, { dryRun: false })).summary.membershipAttached === 0);
 		} finally {
 			process.env.DSH_HOME = oldHome;
 		}

@@ -7,10 +7,20 @@ set -euo pipefail
 REPO_URL="${TIDY_REPO_URL:-https://github.com/8ryan/dsh-session-tidy.git}"
 DEST="${TIDY_DIR:-${HOME}/DSH-plugins/dsh-session-tidy}"
 DSH_HOME_DIR="${DSH_HOME:-${HOME}/.dsh}"
-PROFILE_DIR="${TIDY_PROFILE_DIR:-${DSH_HOME_DIR}/profiles/web}"
 BUNDLE="dsh-session-tidy"
 DRY_RUN=0
 CLONE_ONLY=0
+
+# DSH 0.4 桌面版的运行 profile 是 desktop（旧的 web profile 仍兼容）。
+if [ -n "${TIDY_PROFILE_DIR:-}" ]; then
+  PROFILE_DIR="${TIDY_PROFILE_DIR}"
+elif [ -d "${DSH_HOME_DIR}/profiles/desktop" ]; then
+  PROFILE_DIR="${DSH_HOME_DIR}/profiles/desktop"
+elif [ -d "${DSH_HOME_DIR}/profiles/web" ]; then
+  PROFILE_DIR="${DSH_HOME_DIR}/profiles/web"
+else
+  PROFILE_DIR="${DSH_HOME_DIR}/profiles/desktop"
+fi
 
 for arg in "$@"; do
   case "${arg}" in
@@ -34,7 +44,7 @@ printf "\033[1mDSH 会话产物整理插件 · 安装器\033[0m\n\n"
 say "检查运行环境"
 command -v git >/dev/null 2>&1 || die "缺少 git，请先安装 Command Line Tools：xcode-select --install"
 [ -d "${PROFILE_DIR}" ] || die "没找到 DSH profile：${PROFILE_DIR}
-  → 先安装并至少启动一次 DSH NEXT，然后重新运行本脚本。"
+  → 先安装并至少启动一次 DeepSeek Harness（DSH），然后重新运行本脚本；也可用 TIDY_PROFILE_DIR 指定 profile 目录。"
 command -v python3 >/dev/null 2>&1 || die "缺少 python3（macOS 自带，若被删可用 brew install python）"
 ok "git / python3 / DSH profile 就绪（${PROFILE_DIR}）"
 
@@ -96,8 +106,19 @@ fi
 # ---------- 4. 安装依赖 ----------
 PNPM_CJS="$(ls -d "${DSH_HOME_DIR}"/dsh-runtimes/*/dependencies/pnpm/bin/pnpm.cjs 2>/dev/null | head -1 || true)"
 say "安装插件依赖（pnpm）"
+RUNTIME_NODE="$(ls -d "${DSH_HOME_DIR}"/dsh-runtimes/*/dependencies/node/bin/node 2>/dev/null | head -1 || true)"
+if [ -n "${RUNTIME_NODE}" ]; then
+  NODE_CMD="${RUNTIME_NODE}"
+elif command -v node >/dev/null 2>&1; then
+  NODE_CMD="$(command -v node)"
+elif [ -n "${PNPM_CJS}" ]; then
+  die "找不到 node：DSH 运行时里只有 pnpm，请把 Node.js（≥22.15）加入 PATH 后重试"
+else
+  NODE_CMD=""
+fi
 if [ -n "${PNPM_CJS}" ]; then
-  PNPM_CMD=(node "${PNPM_CJS}")
+  [ -n "${NODE_CMD}" ] || die "找不到 node：DSH 运行时里没有，PATH 里也没有。请先运行一次 DSH 或安装 Node.js（≥22.15）"
+  PNPM_CMD=("${NODE_CMD}" "${PNPM_CJS}")
 elif command -v pnpm >/dev/null 2>&1; then
   PNPM_CMD=(pnpm)
 else

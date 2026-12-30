@@ -190,6 +190,10 @@ function compatEntity(registry, entity) {
 					}
 					const beforePath = workspacePathOf(registry, target);
 					const next = await fn({ ...record, path: beforePath });
+					if (!next || typeof next !== 'object') throw new Error('工作区实体 mutate 必须返回记账对象');
+					const unsupported = Object.keys(next).filter((key) => key !== 'path' && key !== 'title'
+						&& JSON.stringify(next[key]) !== JSON.stringify(record[key]));
+					if (unsupported.length > 0) throw new Error(`v3 兼容层不支持通过 mutate 修改这些字段：${unsupported.join(', ')}`);
 					await applyV3RecordMutation(registry, target, record, next);
 				};
 			}
@@ -4679,4 +4683,4 @@ export function apply(ctx) {
 	// 环境变量（见 resolvePolicy）与代码默认值驱动，功能完整。
 }
 
-export { name, inject, CHANNEL, projectKey, encodeSegment, sessionDir, artifactPath, generationLogFilename, parseGenerationLogFilename, listGenerationArtifacts, findHighestArtifact, preferredArtifactName, persistenceCapabilities, createPersistenceAdapter, storageDiagnostics, inspectMovePlan, moveDir, stashBackup, verifyRelocatedArtifact, deleteSessionToTrash, moveSession, moveSessionEntry, validId, SCAN_MAX_ITEMS, POLICY_DEFAULTS, resolvePolicy, verifyStorageLayout, rawRecordSessionIds, historyLimit, backupKeep, batchLimit, repointLimit, scanLimit, cleanupDays, Config, POLICY_FIELDS, buildConfig, attachConfig, repointWorkspace, assertNoResidentWriter, listPersistenceHeaders, workspacePathOf };
+export { name, inject, CHANNEL, projectKey, encodeSegment, sessionDir, artifactPath, generationLogFilename, parseGenerationLogFilename, listGenerationArtifacts, findHighestArtifact, preferredArtifactName, persistenceCapabilities, createPersistenceAdapter, storageDiagnostics, inspectMovePlan, moveDir, stashBackup, verifyRelocatedArtifact, deleteSessionToTrash, moveSession, moveSessionEntry, validId, SCAN_MAX_ITEMS, POLICY_DEFAULTS, resolvePolicy, verifyStorageLayout, rawRecordSessionIds, historyLimit, backupKeep, batchLimit, repointLimit, scanLimit, cleanupDays, Config, POLICY_FIELDS, buildConfig, attachConfig, repointWorkspace, assertNoResidentWriter, listPersistenceHeaders, workspacePathOf, compatRegistry as compatRegistryForTest };

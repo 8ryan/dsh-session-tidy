@@ -38,7 +38,7 @@
 
 ## 安装
 
-要求：DSH 为支持 `dsh.bundle.patch` + `dsh.client.inject` 的版本（即当前这一代 DSH NEXT）。插件不依赖额外的 npm 包（workspace mover 已 vendor 在 `vendor/mover/`）。
+要求：DSH 为支持 `dsh.bundle.patch` + `dsh.client.inject` 的版本（当前一代 DeepSeek Harness；已在 0.4.0-rc.2 的 `desktop` profile 下验证，同时兼容旧版 `web` profile）。插件不依赖额外的 npm 包（workspace mover 已 vendor 在 `vendor/mover/`）。DSH 0.4 起工作区注册表改为 v3（主目录登记在 `environments`，实体不再有 `path` 字段）：`vendor/mover/` 内置兼容适配层，把 `entity.path` / `mutate` 翻译成 `environments.setResources`；v2 注册表原样直通。`install.sh` 会自动选择 `desktop`（或退回 `web`）profile，并使用 DSH 运行时自带的 Node / pnpm。
 
 > 面向「另一台电脑」的分步图文说明（含一键安装命令）：**[docs/install.html](docs/install.html)**
 
@@ -117,7 +117,7 @@ node scripts/self-test.mjs      # 用假 ctx + 临时目录跑完整流程（归
 安装：
 
 ```bash
-dsh plugin --profile web add /绝对路径/dsh-session-tidy
+dsh plugin --profile desktop add /绝对路径/dsh-session-tidy
 ```
 
 或在 GUI 的插件管理里安装该目录（bundle 安装）。
