@@ -64,8 +64,7 @@ else
     ok "[dry-run] git clone --depth 1 ${REPO_URL} ${DEST}"
   else
     git clone --depth 1 "${REPO_URL}" "${DEST}" \
-      || die "克隆失败。请检查网络能否访问 github.com；限流或私有 fork 可先 gh auth login 再重试。
-  → gh auth login   （或用带 Personal Access Token 的 https 地址重试）"
+      || die "克隆失败。请检查网络能否访问 github.com；限流或私有 fork 可先 gh auth login 再重试"
     ok "代码就绪"
   fi
 fi

@@ -125,4 +125,4 @@ dsh plugin --profile desktop add /绝对路径/dsh-session-tidy
 
 ## 许可
 
-MIT
+本插件以 MIT 许可发布，见 [LICENSE](LICENSE)。`vendor/mover/` 源自 `dsh-workspace-mover`（MIT），保留其原作者许可声明（见 `vendor/mover/LICENSE`）。

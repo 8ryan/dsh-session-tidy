@@ -96,7 +96,7 @@
   <h1><code>dsh-session-tidy</code> 安装指南</h1>
   <p class="sub">在新电脑上把「会话整理」插件装进 DSH：按会话把临时文件/输出文件收进 <code>&lt;工作区&gt;/&lt;会话名&gt;-&lt;8位ID&gt;/</code>，并内置 workspace mover 的跨工作区迁移能力。</p>
   <div class="meta">
-    <span>版本 <b>0.7.2</b></span>
+    <span>版本 <b>0.9.33</b></span>
     <span>耗时 <b>约 3 分钟</b></span>
     <span>系统 <b>macOS</b></span>
     <span>仓库 <a href="https://github.com/8ryan/dsh-session-tidy">github.com/8ryan/dsh-session-tidy</a></span>
@@ -111,7 +111,7 @@
     <div class="check"><div class="box"></div><span>有终端（Terminal / iTerm）和网络<em>需要访问 github.com 与 npm 源</em></span></div>
     <div class="check"><div class="box"></div><span>不需要另外装 Node / pnpm<em>脚本会用 DSH 自带的运行时（<code>~/.dsh/dsh-runtimes/.../pnpm</code>）</em></span></div>
     <div class="grid">
-      <div class="tile"><h4>① 授权</h4><p><span class="k">gh auth login</span>：让这台机器能拉私有仓库。</p></div>
+      <div class="tile"><h4>① 准备</h4><p>公开仓库直接克隆；只有要提交代码或制作私有 fork 时才需要登录 GitHub。</p></div>
       <div class="tile"><h4>② 安装</h4><p>一条命令：克隆 + 写入 profile + 装依赖。</p></div>
       <div class="tile"><h4>③ 重启</h4><p><span class="k">⌘Q</span> 退出 DSH 再打开，验收三处入口。</p></div>
     </div>
@@ -120,7 +120,7 @@
 </section>
 
 <section>
-  <div class="step"><div class="num">1</div><h2>授权 GitHub<small>一次性，之后 git 免密码</small></h2></div>
+  <div class="step"><div class="num">1</div><h2>授权 GitHub（可选）<small>只有提交代码 / 私有 fork 才需要</small></h2></div>
   <div class="body">
     <p>如果这台电脑没有 <code>gh</code>，先装（有 Homebrew 的话）：</p>
     <div class="pre"><button class="copy" data-target="c1">复制</button><pre id="c1"><span class="c"># 安装 GitHub CLI</span>
@@ -129,7 +129,7 @@ brew install gh</pre></div>
     <div class="pre"><button class="copy" data-target="c2">复制</button><pre id="c2">gh auth login</pre></div>
     <p class="sub" style="font-size:13.5px">选择 <b>GitHub.com</b> → <b>HTTPS</b> → <b>Login with a web browser</b>。登录后顺手执行一次下面这条，让 <code>git</code> 复用 gh 的凭据：</p>
     <div class="pre"><button class="copy" data-target="c3">复制</button><pre id="c3">gh auth setup-git</pre></div>
-    <div class="note warn">不想装 gh？也可以直接 <code>git clone</code>，在弹窗里用户名填 GitHub 用户名、密码粘贴 <b>Personal Access Token</b>（Settings → Developer settings → Tokens，勾 <code>repo</code>）。</div>
+    <div class="note">只是安装插件可以跳过这一步：仓库已公开，<code>git clone</code> 不需要登录。只有要提交代码或访问私有 fork 时，才需要 <code>gh auth login</code> 或 Personal Access Token（勾 <code>repo</code> 权限）。</div>
   </div>
 </section>
 
@@ -202,7 +202,7 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
   <div class="step"><div class="num">?</div><h2>常见问题</h2></div>
   <div class="body">
     <details><summary>克隆报 Repository not found</summary><div class="inner">
-      仓库已公开，克隆无需登录。请先确认网络能访问 github.com（必要时配置代理）、仓库地址没有写错；公司网络拦截时可尝试 <code>gh auth login</code> 后重试。
+      仓库已公开，克隆不需要登录。请先确认网络能访问 github.com（必要时配置代理）、仓库地址没有写错；公司网络拦截时可尝试 <code>gh auth login</code> 后重试。
     </div></details>
     <details><summary>git push / pull 提示要用户名密码</summary><div class="inner">
       执行 <code>gh auth setup-git</code> 让 git 复用 gh 凭据；或 <code>git config --global credential.helper osxkeychain</code> 后重新 clone，弹窗里粘贴 PAT。
@@ -230,7 +230,7 @@ plugin_manager { action: "remove_bundle", target: "dsh-session-tidy" }
 
 <footer>
   仓库 <a href="https://github.com/8ryan/dsh-session-tidy">8ryan/dsh-session-tidy</a> ·
-  安装脚本 <code>install.sh</code> · 版本 0.9.32 · 更新于 2026-12-30
+  安装脚本 <code>install.sh</code> · 版本 0.9.33 · 更新于 2026-12-30
 </footer>
 
 </div>
