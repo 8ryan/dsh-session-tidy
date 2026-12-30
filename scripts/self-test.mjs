@@ -101,6 +101,7 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 	const workspaces = Array.isArray(workspaceOrList) ? workspaceOrList : [workspaceOrList];
 	const primary = workspaces[0];
 	const events = new Map();
+	const readCounts = new Map();
 	for (const [id, def] of Object.entries(sessions)) events.set(id, def.events);
 	const sessionWorkspace = (id) => workspaces.find((w) => w.id === (sessions[id].workspaceId ?? primary.id)) ?? primary;
 	const snapshots = Object.entries(sessions).map(([id, def], index) => ({
@@ -117,6 +118,7 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 	}));
 	return {
 		_fake: true,
+		_readCounts: readCounts,
 		get(key) {
 			if (key === 'workspaceRegistry') {
 				return {
@@ -138,7 +140,10 @@ function makeCtx(workspaceOrList, sessions, openSessions = new Set()) {
 							parentSession: sessions[id]?.parentSession,
 							origin: sessions[id]?.origin
 						},
-						read: async () => ({ eventState: {}, events: events.get(id) ?? [] }),
+						read: async () => {
+							readCounts.set(id, (readCounts.get(id) ?? 0) + 1);
+							return { eventState: {}, events: events.get(id) ?? [] };
+						},
 						close: async () => {}
 					})
 				};
@@ -1300,6 +1305,7 @@ async function main() {
 	const demoB = path.join(demoSub, 'b.txt');
 	await write(demoA, 'aaa');
 	await write(demoB, 'bbb');
+	await fsp.mkdir(otherWs, { recursive: true });
 	const ptcBase = Date.now() - 60000;
 	await fsp.utimes(demoB, new Date(ptcBase + 30), new Date(ptcBase + 30));
 	const ptcEvents = [
@@ -1323,6 +1329,15 @@ async function main() {
 	check('嵌套 write 与时间兜底命中跨区目录', ptcRow?.files?.includes(path.join('check-demo', 'sub', 'a.txt')) && ptcRow?.files?.includes(path.join('check-demo', 'sub', 'b.txt')), ptcRow?.files);
 	const ptcApply = await _internals.runTidy(ptcCtx, { preview: false, workspaceId: 'ws-ext' });
 	check('跨区写手的目录被收进目标工作区归档夹', fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'a.txt')) && fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'b.txt')), fs.readdirSync(extWs));
+	const ptcFull = await _internals.runTidy(ptcCtx, { preview: false });
+	check('全量整理成功', ptcFull.ok === true, ptcFull);
+	check('全量整理不会把跨区归档搬回会话原工作区', fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'a.txt')) && !fs.existsSync(path.join(otherWs, ptcFolder)), fs.readdirSync(otherWs));
+	const ptcExtManifest = JSON.parse(await fsp.readFile(_internals.manifestPath('ws-ext'), 'utf8'));
+	check('跨区扫描条目带 foreign 标记并留在目标工作区清单', ptcExtManifest.sessions?.[foreignSession]?.foreign === true && ptcExtManifest.sessions?.[foreignSession]?.folder === ptcFolder, ptcExtManifest.sessions?.[foreignSession]);
+	const ptcAgain = await _internals.runTidy(ptcCtx, { preview: true });
+	const ptcRowAgain = ptcAgain.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === foreignSession);
+	check('再次预览无需重扫跨区会话且仍是干净状态', ptcRowAgain && ptcRowAgain.status === 'clean' && !ptcRowAgain.error, ptcRowAgain);
+	check('跨区归档仍在原处', fs.existsSync(path.join(extWs, ptcFolder, 'check-demo', 'sub', 'b.txt')) && !fs.existsSync(path.join(otherWs, ptcFolder)), fs.readdirSync(otherWs));
 
 	console.log('目录被旧会话提过：以真实写入时间为准');
 	const ovWs = path.join(TMP, 'ov-ws');
@@ -1723,6 +1738,42 @@ async function main() {
 		} finally {
 			process.env.DSH_HOME = oldHome;
 		}
+	}
+	console.log('摘要缓存');
+	{
+		const cacheWs = { id: 'ws-cache', path: path.join(TMP, 'cache-ws'), title: '缓存工作区' };
+		await fsp.mkdir(cacheWs.path, { recursive: true });
+		await write(path.join(cacheWs.path, 'docs', 'a.txt'), 'A');
+		const cacheSid = 'session-cache0001-0000-0000-0000-000000000001';
+		const cacheEvents = [
+			{ type: 'session/title', seq: 1, data: { title: '缓存会话' } },
+			{ type: 'user/message', seq: 2, data: { content: [{ type: 'text', text: '请保存到 docs/a.txt' }] } },
+			toolCall(3, 'write', { file_path: 'docs/a.txt' })
+		];
+		const cacheSessions = { [cacheSid]: { title: '缓存会话', revision: 7, events: cacheEvents } };
+		const cctx1 = makeCtx(cacheWs, cacheSessions);
+		const cacheFile = path.join(process.env.DSH_HOME, 'cache', 'session-tidy', 'summaries.json');
+		const first = await _internals.runTidy(cctx1, { preview: false });
+		const cacheJson1 = JSON.parse(await fsp.readFile(cacheFile, 'utf8'));
+		const firstEntry = cacheJson1.summaries?.[cacheSid];
+		check('首次整理生成摘要缓存并记录修订号与提及文本', first.ok === true && cacheJson1.version === 1 && firstEntry?.revision === '7' && firstEntry.base.mentionTexts.some((text) => text.includes('请保存到 docs/a.txt')) && (cctx1._readCounts.get(cacheSid) ?? 0) >= 1, { first: first.ok, firstEntry });
+		await _internals.runTidy(cctx1, { preview: false });
+		cctx1._readCounts.clear();
+		const second = await _internals.runTidy(cctx1, { preview: true });
+		const secondRow = second.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === cacheSid);
+		check('会话修订号未变时复用缓存，不再打开日志', second.ok === true && (cctx1._readCounts.get(cacheSid) ?? 0) === 0 && secondRow?.files?.length === 0, { reads: [...cctx1._readCounts], secondRow });
+		cacheSessions[cacheSid].revision = 8;
+		cacheSessions[cacheSid].events.push(toolCall(4, 'write', { file_path: 'docs/b.txt' }));
+		await write(path.join(cacheWs.path, 'docs', 'b.txt'), 'B');
+		const cctx2 = makeCtx(cacheWs, cacheSessions);
+		const third = await _internals.runTidy(cctx2, { preview: true });
+		const cacheJson2 = JSON.parse(await fsp.readFile(cacheFile, 'utf8'));
+		const thirdRow = third.value?.workspaces?.[0]?.rows?.find((row) => row.sessionId === cacheSid);
+		check('会话修订号变化会重读日志、更新缓存并扫出新文件', third.ok === true && (cctx2._readCounts.get(cacheSid) ?? 0) >= 1 && cacheJson2.summaries?.[cacheSid]?.revision === '8' && thirdRow?.files?.includes('docs/b.txt'), { reads: [...cctx2._readCounts], revision: cacheJson2.summaries?.[cacheSid]?.revision, thirdRow });
+		await fsp.writeFile(cacheFile, '{broken json', 'utf8');
+		const cctx3 = makeCtx(cacheWs, cacheSessions);
+		const fourth = await _internals.runTidy(cctx3, { preview: true });
+		check('缓存文件损坏时退化为重读日志且整理不失败', fourth.ok === true && (cctx3._readCounts.get(cacheSid) ?? 0) >= 1, { reads: [...cctx3._readCounts] });
 	}
 	console.log('清单持久化');
 	check('清单文件存在', fs.existsSync(_internals.manifestPath('ws-1')), _internals.manifestPath('ws-1'));

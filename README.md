@@ -25,6 +25,8 @@ bash ~/DSH-plugins/dsh-session-tidy/install.sh
 
 侧栏「工作区」标题右侧的 `整理` 可一键整理全部工作区。预览只读；正式整理会真实移动文件，移动前自动备份日志到 `$DSH_HOME/.tidy-backup/`。
 
+整理会把每个会话的事件摘要缓存到 `$DSH_HOME/cache/session-tidy/summaries.json`（按会话修订号复用，只重读有变化的会话），同一宿主进程内再次整理会直接复用内存缓存。会话在别的工作区写出的遗留文件也会按写入记录归到真正写入它的会话。
+
 Agent 工具：`workspace_session_tidy`（`preview` / `apply` / `archived` / `purge-archived` / `repair`）及 `mover_*` 系列。
 
 ## 开发

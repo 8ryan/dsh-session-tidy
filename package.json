@@ -1,6 +1,6 @@
 {
 	"name": "dsh-session-tidy",
-	"version": "0.9.34",
+	"version": "0.9.35",
 	"author": "8ryan",
 	"description": "DSH 插件：把会话写出的文件整理进会话归档夹，并内置跨工作区迁移、工作区改名与会话修复。",
 	"type": "module",
