@@ -1540,6 +1540,24 @@ async function main() {
 		check('v3 注册表下 mover.workspaces 返回工作区且 path 正确', v3MoverList?.ok === true && v3MoverList.value?.items?.length === 2 && v3MoverList.value.items.every((item) => typeof item.path === 'string' && item.path.length > 0), v3MoverList);
 		check('mover.workspaces 返回值无显式 undefined（原 lossless JSON 报错点）', undefinedPaths(v3MoverList).length === 0, undefinedPaths(v3MoverList));
 
+		// 一键清除备份：dryRun 不落盘；真实清理只删符合备份命名规则的普通文件，目录里的其它文件保留
+		const testBackupDir = path.join(process.env.DSH_HOME, 'workspace-mover', 'backups');
+		fs.mkdirSync(testBackupDir, { recursive: true });
+		const testBackups = [
+			['session-bk-a.1700000000001.zstd', 'a'.repeat(100)],
+			[`session-bk-a.1700000000002-2.${'e'.repeat(64)}.zstd`, 'b'.repeat(60)],
+			[`session-bk-b.1700000000003.${'0'.repeat(64)}.zstd`, 'c'.repeat(30)]
+		];
+		for (const [name, body] of testBackups) fs.writeFileSync(path.join(testBackupDir, name), body);
+		fs.writeFileSync(path.join(testBackupDir, 'keep-me.txt'), 'not a backup');
+		const expectedBackupBytes = testBackups.reduce((sum, [, body]) => sum + Buffer.byteLength(body), 0);
+		const clearPreview = await mover('mover.backups.clear', { dryRun: true });
+		check('mover.backups.clear dryRun 统计组数/份数/字节且不删文件', clearPreview?.ok === true && clearPreview.value?.deleted === 3 && clearPreview.value?.groups === 2 && clearPreview.value?.freedBytes === expectedBackupBytes && clearPreview.value?.failed === 0 && testBackups.every(([name]) => fs.existsSync(path.join(testBackupDir, name))), clearPreview);
+		const clearRun = await mover('mover.backups.clear', {});
+		check('mover.backups.clear 清除全部备份且只动备份文件', clearRun?.ok === true && clearRun.value?.deleted === 3 && clearRun.value?.groups === 2 && clearRun.value?.failed === 0 && clearRun.value?.freedBytes === expectedBackupBytes && testBackups.every(([name]) => !fs.existsSync(path.join(testBackupDir, name))) && fs.existsSync(path.join(testBackupDir, 'keep-me.txt')), clearRun);
+		const clearAgain = await mover('mover.backups.clear', {});
+		check('mover.backups.clear 空目录幂等返回 0', clearAgain?.ok === true && clearAgain.value?.deleted === 0 && clearAgain.value?.groups === 0 && clearAgain.value?.freedBytes === 0, clearAgain);
+
 		const v3Tool = await v3Tools.get('mover_list_sessions').execute({}, {});
 		check('mover_list_sessions 在 v3 注册表下返回工作区', Array.isArray(v3Tool?.workspaces) && v3Tool.workspaces.length === 2 && v3Tool.workspaces.some((item) => item.workspaceId === 'ws-v3-alpha' && item.path === v3WsA), v3Tool);
 		check('mover_list_sessions 输出无显式 undefined（原 ToolCallError）', undefinedPaths(v3Tool).length === 0, undefinedPaths(v3Tool));

@@ -878,6 +878,10 @@ window.__ModuleLoader__.load({
 					backupDeleteBtn: "删除备份",
 					backupDeleteConfirm: "删除「{title}」的 {n} 份备份？删除后无法再从备份恢复。",
 					backupDeletedMsg: "✓ 已删除 {n} 份备份",
+					backupClearAllBtn: "一键清除备份",
+					backupClearAllConfirm: "清除全部迁移备份？\n\n共 {g} 组会话、{n} 份快照（约 {size}）。清除后无法再从这些备份恢复；现有会话、工作区文件与整理记录不受影响。",
+					backupClearedMsg: "✓ 已清除 {n} 份备份，释放 {size}",
+					backupClearPartial: "✓ 已清除 {n} 份备份（{f} 份失败），释放 {size}",
 					backupOrphanBadge: "孤儿",
 					backupOrphanHelp: "这个会话的档案已经不存在了（通常是被彻底删除）。这些备份不会被任何操作再引用，可以安全清理。",
 					backupOrphanSummary: "孤儿备份：{n} 组 · {size}（会话已不存在）",
@@ -1105,6 +1109,10 @@ window.__ModuleLoader__.load({
 					backupDeleteBtn: "Delete backups",
 					backupDeleteConfirm: "Delete the {n} backup copies of \"{title}\"? They cannot be restored from afterwards.",
 					backupDeletedMsg: "✓ Deleted {n} backup copy(ies)",
+					backupClearAllBtn: "Clear all backups",
+					backupClearAllConfirm: "Clear all migration backups?\n\n{g} session group(s), {n} snapshot(s) ({size}). Once cleared, sessions cannot be restored from these backups; existing sessions, workspace files and tidy records are unaffected.",
+					backupClearedMsg: "✓ Cleared {n} backup copy(ies), freed {size}",
+					backupClearPartial: "✓ Cleared {n} backup copy(ies) ({f} failed), freed {size}",
 					backupOrphanBadge: "Orphan",
 					backupOrphanHelp: "This session's archive no longer exists (usually purged). These backups are no longer referenced by any operation and can be cleaned safely.",
 					backupOrphanSummary: "Orphan backups: {n} group(s) · {size} (session no longer exists)",
@@ -2219,6 +2227,31 @@ window.__ModuleLoader__.load({
 					await runScan();
 				};
 
+				// 一键清除全部迁移备份：先 dryRun 取准确组数/份数/体积，再让用户确认；只删备份，不碰会话和其它文件。
+				const backupClearAll = async () => {
+					setBusy(true);
+					setNote("");
+					try {
+						const preview = await call("mover.backups.clear", { dryRun: true });
+						if (!(preview?.deleted > 0)) {
+							setNote(t("backupClearedMsg", { n: 0, size: fmtBytes(0) }));
+							return;
+						}
+						setBusy(false);
+						if (!window.confirm(t("backupClearAllConfirm", { g: preview.groups ?? 0, n: preview.deleted, size: fmtBytes(preview.freedBytes ?? 0) }))) return;
+						setBusy(true);
+						const res = await call("mover.backups.clear", {});
+						setNote((res?.failed ?? 0) > 0
+							? t("backupClearPartial", { n: res?.deleted ?? 0, f: res.failed, size: fmtBytes(res?.freedBytes ?? 0) })
+							: t("backupClearedMsg", { n: res?.deleted ?? 0, size: fmtBytes(res?.freedBytes ?? 0) }));
+						await runScan();
+					} catch (err) {
+						failNote(err);
+					} finally {
+						setBusy(false);
+					}
+				};
+
 				// 一键修复：可自动修复项（挂错归位 / 未记账补账）逐项处理，只动记账不搬文件
 				const repairAll = async () => {
 					setBusy(true);
@@ -2571,6 +2604,9 @@ window.__ModuleLoader__.load({
 						})) : h("div", { className: "wsm-note" }, t("historyEmpty"))
 					),
 					backupItems.length > 0 ? h(Caption, { text: `${t("backupsCaption")} (${capCount(backupV.length, backupItems.length)})`, help: t("backupsHelp") }) : null,
+					backupItems.length > 0 ? h("div", { className: "wsm-scanrow" },
+						h("button", { className: "wsm-btn small", disabled: busy, onClick: () => void backupClearAll() }, t("backupClearAllBtn"))
+					) : null,
 					// 孤儿备份：会话已不存在，这些字节不会被任何操作再引用，只能手动清。
 					backups?.orphanGroups > 0
 						? h("div", { className: "wsm-scanrow" },

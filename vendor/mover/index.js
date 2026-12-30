@@ -3855,6 +3855,43 @@ async function deleteBackup(ctx, { sessionId, fileName } = {}) {
 }
 
 /**
+ * 一键清除全部迁移备份快照。只处理符合备份命名规则的普通文件，
+ * 目录里的其它文件（例如误放进去的说明文件）保持不动。
+ * dryRun=true 只统计不删除，供确认框展示将清理的组数、份数与空间。
+ */
+async function clearAllBackups(ctx, { dryRun = false } = {}) {
+	const dir = backupDir();
+	if (!dirExists(dir)) return { deleted: 0, freedBytes: 0, groups: 0, failed: 0, dryRun: Boolean(dryRun) };
+	let deleted = 0;
+	let freedBytes = 0;
+	let failed = 0;
+	const groups = new Set();
+	for (const name of readdirSync(dir)) {
+		const parsed = parseBackupFilename(name);
+		if (!parsed) continue;
+		let size = 0;
+		try {
+			const stat = statSync(join(dir, name));
+			if (!stat.isFile()) continue;
+			size = stat.size;
+		} catch { continue; }
+		if (dryRun) {
+			deleted++;
+			freedBytes += size;
+			groups.add(parsed.id);
+			continue;
+		}
+		try {
+			rmSync(join(dir, name), { force: true });
+			deleted++;
+			freedBytes += size;
+			groups.add(parsed.id);
+		} catch { failed++; }
+	}
+	return { deleted, freedBytes, groups: groups.size, failed, dryRun: Boolean(dryRun) };
+}
+
+/**
  * 一键修复：扫描 → 分类 → 逐项修复可自动修复项。
  * 挂错 → 归位；未记账且有路径匹配分组 → 补账；孤儿/损坏/无匹配分组的未记账 → 跳过并说明原因。
  * 全部只动记账（home/attach 不搬文件），复用 repairSessions 的逐项隔离。
@@ -4583,6 +4620,13 @@ export function apply(ctx) {
 				case 'mover.backups.deleteOne': {
 					try {
 						return ok(await deleteBackup(ctx, payload ?? {}));
+					} catch (err) {
+						return mapError(err);
+					}
+				}
+				case 'mover.backups.clear': {
+					try {
+						return ok(await clearAllBackups(ctx, payload ?? {}));
 					} catch (err) {
 						return mapError(err);
 					}
