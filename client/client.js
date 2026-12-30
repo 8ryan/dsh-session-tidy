@@ -1309,6 +1309,8 @@ window.__ModuleLoader__.load({
 			 * 解析官方侧边栏的视图 store 实例（含 actions.syncSessionOrderAccount 与 getSnapshot）。
 			 * 正式通道：sidebar.workspaces 槽位注册项自带 store 句柄，经 ctx.slots.resolveStore 取实例；
 			 * 槽位通道不可用时兜底走 React fiber 爬升找官方组件 props。全部 fail-soft。
+			 * DSH 0.4 起官方移除了 syncSessionOrderAccount 与 updatedAt 排序账本，
+			 * 改由 orderByRecency 动态计算；这里会返回 null，调用方静默跳过（无需再修排序）。
 			 */
 			function resolveViewStore(ctx) {
 				try {
@@ -1348,24 +1350,23 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
-			 * 官方侧边栏为每个工作区维护「最近更新」排序账本（sessionOrderByAccount / sessionUpdatedAtByAccount）；
-			 * 新移入的会话必然不在账本里，会被官方"活跃提升"策略错误置顶，且账本记住该顺序。
-			 * 经官方 store action 修正该工作区的账本：成员时间戳齐全时直接写入正确的最近更新顺序
-			 * （成员 = 账本现有顺序 ∪ 本次移入的会话；官方同步后账本时间戳覆盖全部非空白成员），
-			 * 否则清空账本让官方 reconcile 全量重排（等价于用户手动切换一次排序）。
+			 * DSH <= 0.3：官方侧边栏为每个工作区维护「最近更新」排序账本
+			 * （sessionOrderByAccount / sessionUpdatedAtByAccount）；新移入的会话必然不在账本里，
+			 * 会被官方"活跃提升"策略错误置顶，且账本记住该顺序。经官方 store action 修正该工作区的账本：
+			 * 成员时间戳齐全时直接写入正确的最近更新顺序（成员 = 账本现有顺序 ∪ 本次移入的会话），
+			 * 否则清空账本让官方 reconcile 全量重排。
+			 * DSH 0.4+：官方改为 orderByRecency 动态计算且无该 action，resolveViewStore 返回 null，此处直接跳过。
 			 */
 			function scheduleRecencyFix(ctx, workspaceId, movedIds = []) {
 				if (!workspaceId) return;
 				const attempt = () => {
 					try {
 						const view = resolveViewStore(ctx);
-						if (!view) {
-							console.debug("[workspace-mover] recency fix: view store not found");
-							return;
-						}
+						// DSH 0.4+ 没有旧排序账本（排序由官方动态计算），静默跳过
+						if (!view || typeof view.actions?.syncSessionOrderAccount !== "function") return;
 						const snap = view.getSnapshot();
 						// flat 模式没有跨组"提升"行为；手动排序绝不能动用户自定义顺序
-						if (snap.orderBy !== "updated" || snap.groupBy === "flat") return;
+						if (!snap || snap.orderBy !== "updated" || snap.groupBy === "flat") return;
 						const stamps = snap.sessionUpdatedAtByAccount?.[workspaceId];
 						const members = [...new Set([...(snap.sessionOrderByAccount?.[workspaceId] ?? []), ...movedIds])];
 						if (members.length > 0 && stamps && members.every((id) => Object.hasOwn(stamps, id))) {
